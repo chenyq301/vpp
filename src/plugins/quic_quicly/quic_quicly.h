@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: Apache-2.0
+ * Copyright(c) 2025 Cisco Systems, Inc.
+ */
+
+#ifndef __included_quic_quicly_h__
+#define __included_quic_quicly_h__
+
+#include <quic/quic.h>
+#include <quic_quicly/ptls_certs.h>
+#include <vnet/session/session.h>
+#include <quicly.h>
+#include <quicly/constants.h>
+#include <quicly/defaults.h>
+#include <picotls.h>
+#include <picotls/openssl.h>
+
+/* Taken from quicly.c */
+#define QUICLY_QUIC_BIT 0x40
+
+#define QUICLY_PACKET_TYPE_INITIAL                                            \
+  (QUICLY_LONG_HEADER_BIT | QUICLY_QUIC_BIT | 0)
+#define QUICLY_PACKET_TYPE_0RTT                                               \
+  (QUICLY_LONG_HEADER_BIT | QUICLY_QUIC_BIT | 0x10)
+#define QUICLY_PACKET_TYPE_HANDSHAKE                                          \
+  (QUICLY_LONG_HEADER_BIT | QUICLY_QUIC_BIT | 0x20)
+#define QUICLY_PACKET_TYPE_RETRY                                              \
+  (QUICLY_LONG_HEADER_BIT | QUICLY_QUIC_BIT | 0x30)
+#define QUICLY_PACKET_TYPE_BITMASK 0xf0
+
+typedef enum quic_quicly_rx_state_
+{
+  QUIC_QUICLY_RX_STATE_ACCEPT = 0,
+  QUIC_QUICLY_RX_STATE_READY,
+  QUIC_QUICLY_RX_STATE_HANDSHAKE,
+  QUIC_QUICLY_RX_STATE_READY_VPP_CRYPTO,
+  QUIC_QUICLY_RX_STATE_HANDSHAKE_VPP_CRYPTO,
+  QUIC_QUICLY_RX_N_STATES,
+} quic_quicly_rx_state_t;
+
+typedef struct quic_quicly_rx_packet_ctx_
+{
+  CLIB_CACHE_LINE_ALIGN_MARK (cacheline0);
+  quicly_decoded_packet_t packet;
+} quic_quicly_rx_packet_ctx_t;
+
+typedef struct quic_quicly_rx_dgram_ctx_
+{
+  CLIB_CACHE_LINE_ALIGN_MARK (cacheline0);
+  u8 data[QUIC_MAX_PACKET_SIZE];
+} quic_quicly_rx_dgram_ctx_t;
+
+typedef struct quic_quicly_main_
+{
+  quic_main_t *qm;
+  quicly_cid_plaintext_t *next_cid;
+  quic_quicly_rx_packet_ctx_t **rx_packets;
+  quic_quicly_rx_dgram_ctx_t **rx_dgrams;
+  struct iovec **tx_packets;
+  u8 **tx_bufs;
+} quic_quicly_main_t;
+
+extern quic_quicly_main_t quic_quicly_main;
+extern quic_ctx_t *quic_quicly_get_conn_ctx (void *conn);
+
+static_always_inline quic_ctx_t *
+quic_quicly_get_quic_ctx (u32 ctx_index, u32 thread_index)
+{
+  return pool_elt_at_index (
+    quic_wrk_ctx_get (quic_quicly_main.qm, thread_index)->ctx_pool, ctx_index);
+}
+
+static_always_inline int
+quic_quicly_handshake_is_complete (quicly_conn_t *conn)
+{
+  quicly_stats_t stats;
+
+  if (!conn)
+    return 0;
+
+  if (quicly_get_stats (conn, &stats))
+    return 0;
+
+  return stats.handshake_confirmed_msec != UINT64_MAX;
+}
+
+#endif /* __included_quic_quicly_h__ */
