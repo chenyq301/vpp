@@ -1,0 +1,374 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * laguard.api - 经典网络攻击防护插件 binary API
+ *
+ * 约定（与 02-接口设计-v4.3.md §1.4 一致）：
+ *   - 地址一律 u8[16]（v4 只用前 4 字节），避免变长数组；
+ *   - 15 条请求/应答 + 1 个事件；
+ *   - 检测点枚举只允许追加，不得插入/重排；
+ *   - retval 使用 VNET_API_ERROR_*（-2/-6/-7）。
+ */
+option version = "1.0.0";
+
+/* ==================== 枚举 ==================== */
+
+/* 攻击检测点：与 laguard.h 的 laguard_attack_t 逐值一致 */
+enum laguard_attack : u8
+{
+  VL_API_LAGUARD_ATTACK_LAND = 0,
+  VL_API_LAGUARD_ATTACK_LAND_V6 = 1,
+  VL_API_LAGUARD_ATTACK_LAND_PORT = 2,
+  VL_API_LAGUARD_ATTACK_PING_OF_DEATH = 3,
+  VL_API_LAGUARD_ATTACK_PING_OF_DEATH_V6 = 4,
+  VL_API_LAGUARD_ATTACK_JUMBO_OPTION = 5,
+  VL_API_LAGUARD_ATTACK_OVERSIZE = 6,
+  VL_API_LAGUARD_ATTACK_TRAILING_BYTES = 7,
+  VL_API_LAGUARD_ATTACK_SMURF_BROADCAST = 8,
+  VL_API_LAGUARD_ATTACK_SMURF_255 = 9,
+  VL_API_LAGUARD_ATTACK_FRAGGLE_BROADCAST = 10,
+  VL_API_LAGUARD_ATTACK_FRAGGLE_MCAST = 11,
+  VL_API_LAGUARD_ATTACK_SMURF_ECHO6 = 12,
+  VL_API_LAGUARD_ATTACK_UDP_PORT_ZERO = 13,
+  VL_API_LAGUARD_ATTACK_TEARDROP = 14,
+  VL_API_LAGUARD_ATTACK_TEARDROP_V6 = 15,
+  VL_API_LAGUARD_ATTACK_FRAG_DUPLICATE = 16,
+  VL_API_LAGUARD_ATTACK_FRAG_ZERO_LEN = 17,
+  VL_API_LAGUARD_ATTACK_FRAG_TOO_LONG = 18,
+  VL_API_LAGUARD_ATTACK_FRAG_ALIGN = 19,
+  VL_API_LAGUARD_ATTACK_ATOMIC_FRAG = 20,
+  VL_API_LAGUARD_ATTACK_FRAG_HOLE = 21,
+  VL_API_LAGUARD_ATTACK_FRAG_HDR_RSV = 22,
+  VL_API_LAGUARD_ATTACK_ICMP_REFLECT = 23,
+  VL_API_LAGUARD_ATTACK_ICMP_AMP_LIMIT = 24,
+  VL_API_LAGUARD_ATTACK_ICMP_ERR_MALFORMED = 25,
+  VL_API_LAGUARD_ATTACK_IPPROTO_RESERVED = 26,
+  VL_API_LAGUARD_ATTACK_NONE = 27,
+};
+
+/* 命中动作位图：DROP/FORWARD_TO_CPU/COPY_TO_CPU 三者互斥 */
+enum laguard_action : u8
+{
+  VL_API_LAGUARD_ACTION_NONE = 0x0000,
+  VL_API_LAGUARD_ACTION_DROP = 0x0001,
+  VL_API_LAGUARD_ACTION_FORWARD_TO_CPU = 0x0002,
+  VL_API_LAGUARD_ACTION_COPY_TO_CPU = 0x0004,
+  VL_API_LAGUARD_ACTION_ALERT = 0x0008,
+};
+
+/* 批量操作 flags */
+enum laguard_all_flags : u32
+{
+  VL_API_LAGUARD_ALL_FLAG_ALL_IFS = 0x00000001,
+};
+
+/* 全局参数 flags */
+enum laguard_global_flags : u32
+{
+  VL_API_LAGUARD_GF_GROUP_TIMEOUT = 0x0001,
+  VL_API_LAGUARD_GF_TOMBSTONE_TTL = 0x0002,
+  VL_API_LAGUARD_GF_EXPIRE_INTERVAL = 0x0004,
+  VL_API_LAGUARD_GF_MAX_GROUPS = 0x0008,
+  VL_API_LAGUARD_GF_MAX_FRAG_PER_GRP = 0x0010,
+  VL_API_LAGUARD_GF_MTU_LIMIT = 0x0020,
+  VL_API_LAGUARD_GF_FRAGGLE_PORT = 0x0040,
+  VL_API_LAGUARD_GF_LOG_LEVEL = 0x0100,
+};
+
+/* fraggle 端口表操作 */
+enum laguard_port_op : u8
+{
+  VL_API_LAGUARD_PORT_OP_ADD = 0,
+  VL_API_LAGUARD_PORT_OP_DEL = 1,
+  VL_API_LAGUARD_PORT_OP_CLEAR = 2,
+  VL_API_LAGUARD_PORT_OP_REPLACE = 3,
+};
+
+/* ==================== 按攻击使能 / 设动作 ==================== */
+
+/**
+ * 使能/去使能某接口某个攻击（只改 enabled）。
+ * retval: 0 / -2 sw_if_index 无效 / -7 attack 非法
+ */
+autoreply define laguard_attack_enable_disable
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  u8 enable;
+  u8 _pad[2];
+};
+
+/**
+ * 设定某接口某攻击的动作（只改 actions）。
+ * actions 中 DROP/FORWARD_TO_CPU/COPY_TO_CPU 至多一个，否则 -7。
+ */
+autoreply define laguard_attack_set_action
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  u8 _pad;
+  u16 actions;
+};
+
+/* ==================== 查询 ==================== */
+
+define laguard_attack_get
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  u8 _pad[3];
+};
+
+define laguard_attack_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 sw_if_index;
+  u8 attack;
+  u8 enabled;
+  u16 actions;
+};
+
+/* 列出某接口全部 27 个攻击（固定 27 条，不分页） */
+define laguard_attack_dump
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+};
+
+define laguard_attack_details
+{
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  u8 enabled;
+  u16 actions;
+};
+
+/* ==================== 整接口下发 / 读回 ==================== */
+
+autoreply define laguard_interface_set
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 enabled[27];
+  u16 actions[27];
+};
+
+define laguard_interface_get
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+};
+
+define laguard_interface_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 sw_if_index;
+  u32 enable_mask;
+  u16 actions[27];
+};
+
+/* ==================== 批量（对所有已存在接口） ==================== */
+
+autoreply define laguard_attack_enable_all
+{
+  u32 client_index;
+  u32 context;
+  u8 attack;
+  u8 enable;
+  u8 _pad[2];
+  u32 flags;
+};
+
+autoreply define laguard_attack_set_action_all
+{
+  u32 client_index;
+  u32 context;
+  u8 attack;
+  u8 _pad;
+  u16 actions;
+  u32 flags;
+};
+
+/* ==================== 全局参数 ==================== */
+
+autoreply define laguard_set_global
+{
+  u32 client_index;
+  u32 context;
+  u32 flags;
+  u32 group_timeout_ms;
+  u32 tombstone_ttl_ms;
+  u32 expire_interval_ms;
+  u32 max_groups;
+  u32 max_frag_per_group;
+  u32 mtu_limit;
+  u8 fraggle_port_op;
+  u8 _pad0[3];
+  u32 fraggle_port;
+  u32 n_fraggle_ports;
+  u32 fraggle_ports[32];
+  u32 icmp_amp_window_ms;
+  u32 icmp_amp_limit;
+  u8 log_level;
+  u8 _pad1[3];
+};
+
+define laguard_get_global
+{
+  u32 client_index;
+  u32 context;
+};
+
+define laguard_get_global_reply
+{
+  u32 context;
+  i32 retval;
+  u32 group_timeout_ms;
+  u32 tombstone_ttl_ms;
+  u32 expire_interval_ms;
+  u32 max_groups;
+  u32 max_frag_per_group;
+  u32 mtu_limit;
+  u32 n_fraggle_ports;
+  u32 fraggle_ports[32];
+  u32 icmp_amp_window_ms;
+  u32 icmp_amp_limit;
+  u8 log_level;
+  u8 _pad[3];
+  u32 punt_reason[4];
+};
+
+/* ==================== 统计 ==================== */
+
+define laguard_stats_dump
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  u8 _pad[3];
+};
+
+define laguard_stats_details
+{
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  u8 enabled;
+  u16 actions;
+  u64 packets;
+};
+
+/* ==================== 分片组表运维 ==================== */
+
+define laguard_group_stats_dump
+{
+  u32 client_index;
+  u32 context;
+};
+
+define laguard_group_stats_details
+{
+  u32 context;
+  u32 node_index;
+  u32 groups_active;
+  u32 groups_blocked;
+  u32 groups_tombstone;
+  u32 groups_evicted;
+  u64 total_fragments;
+  u32 max_groups;
+  u32 max_frag_per_group;
+};
+
+define laguard_group_dump
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 af;
+  u8 _pad[3];
+};
+
+define laguard_group_details
+{
+  u32 context;
+  u32 ctx_id;
+  u8 af;
+  u8 proto;
+  u8 tombstone;
+  u8 blocked;
+  u8 src[16];
+  u8 dst[16];
+  u32 frag_id;
+  u16 n_frag;
+  u16 _pad2;
+  u32 last_heard_ms;
+};
+
+autoreply define laguard_group_flush
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 af;
+  u8 _pad[3];
+};
+
+/* ==================== 告警 ==================== */
+
+autoreply define laguard_want_alert
+{
+  u32 client_index;
+  u32 context;
+  u8 enable;
+  u8 _pad[3];
+};
+
+/**
+ * 事件：命中攻击且 actions 含 VL_API_LAGUARD_ACTION_ALERT 时发送。
+ * 无 context 字段（与 ping_finished_event / dhcp_compl_event 同风格）。
+ * ts_ms 为 vlib 单调时钟毫秒。
+ */
+define laguard_alert
+{
+  u32 client_index;
+  u32 sw_if_index;
+  u8 attack;
+  u8 af;
+  u8 action_taken;
+  u8 proto;
+  u8 src[16];
+  u8 dst[16];
+  u16 src_port;
+  u16 dst_port;
+  u32 pkt_len;
+  u64 ts_ms;
+};
+
+/* 事件绑定：rpc 名必须是已定义的 define 名 */
+service
+{
+  rpc laguard_want_alert returns laguard_want_alert_reply events laguard_alert;
+};
+
+/* 带 _get_reply 的消息必须显式列 service */
+service
+{
+  rpc laguard_attack_get returns laguard_attack_get_reply;
+};
+
+service
+{
+  rpc laguard_interface_get returns laguard_interface_get_reply;
+};
