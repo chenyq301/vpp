@@ -1078,6 +1078,53 @@ api_sw_interface_set_vpath (vat_main_t *vam)
   return ret;
 }
 
+/*
+ * VAT 测试命令：设置端口 PVID（access / native VLAN）。
+ *   sw_interface_set_pvid <intf> pvid_sw_if_index <intf> pvid_vid <vid>
+ * pvid_vid 0 表示清除。
+ */
+static int
+api_sw_interface_set_pvid (vat_main_t *vam)
+{
+  vnet_main_t *vnm = vnet_get_main ();
+  unformat_input_t *i = vam->input;
+  vl_api_sw_interface_set_pvid_t *mp;
+  u32 sw_if_index = 0, pvid_sw_if_index = ~0;
+  u16 pvid_vid = 0;
+  u8 sw_if_index_set = 0;
+  int ret;
+
+  while (unformat_check_input (i) != UNFORMAT_END_OF_INPUT)
+    {
+      if (unformat (i, "sw_if_index %d", &sw_if_index))
+	sw_if_index_set = 1;
+      else if (unformat (i, "pvid_sw_if_index %d", &pvid_sw_if_index))
+	;
+      else if (unformat (i, "pvid_vid %d", &pvid_vid))
+	;
+      else if (unformat (i, "%U", unformat_vnet_sw_interface, vnm,
+			 &sw_if_index))
+	sw_if_index_set = 1;
+      else
+	break;
+    }
+
+  if (sw_if_index_set == 0)
+    {
+      errmsg ("missing interface name or sw_if_index");
+      return -99;
+    }
+
+  M (SW_INTERFACE_SET_PVID, mp);
+  mp->sw_if_index = ntohl (sw_if_index);
+  mp->pvid_sw_if_index = ntohl (pvid_sw_if_index);
+  mp->pvid_vid = ntohs (pvid_vid);
+
+  S (mp);
+  W (ret);
+  return ret;
+}
+
 static int
 api_l2_patch_add_del (vat_main_t *vam)
 {

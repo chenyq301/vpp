@@ -690,6 +690,29 @@ autoreply define sw_interface_set_l2_bridge
   bool enable [default=true];
 };
 
+/** \brief Set the port VLAN ID (PVID) of a bridged port
+    Native VLAN / access VLAN support: untagged frames received on the
+    port are classified into pvid_sw_if_index (the port's untagged
+    sub-interface), and frames egressing to the PVID VLAN are sent
+    untagged.
+
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param sw_if_index - the physical (parent) interface
+    @param pvid_sw_if_index - interface that receives untagged frames,
+                              typically the untagged sub-interface;
+                              set to ~0 together with vid 0 to clear
+    @param pvid_vid - VLAN id of the port (1..4094), 0 to clear
+*/
+autoreply define sw_interface_set_pvid
+{
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+  vl_api_interface_index_t pvid_sw_if_index;
+  u16 pvid_vid;
+};
+
 /** \brief Set bridge domain ip to mac entry request
     @param client_index - opaque cookie to identify the sender
     @param context - sender context, to match reply w/ request

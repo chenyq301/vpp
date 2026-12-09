@@ -62,17 +62,31 @@ ethernet_build_rewrite (vnet_main_t * vnm,
   uword n_bytes = sizeof (h[0]);
   u8 *rewrite = NULL;
   u8 is_p2p = 0;
+  u8 is_pvid_port = 0;
 
   if ((sub_sw->type == VNET_SW_INTERFACE_TYPE_P2P) ||
       (sub_sw->type == VNET_SW_INTERFACE_TYPE_PIPE))
     is_p2p = 1;
   if (sub_sw != sup_sw)
     {
-      if (sub_sw->sub.eth.flags.one_tag)
+      /*
+       * PVID（native VLAN）处理：
+       *   若出向子接口就是本端口 PVID 对应的接口（即该端口的 native
+       *   VLAN），输出无标签帧：去掉 one_tag/two_tags 引起的额外
+       *   l2 头部，保持与交换机 native VLAN "出向不带标签"一致。
+       *
+       *   注意：只在显式配置 PVID 的端口生效，未配置时行为不变。
+       */
+      main_intf_t *mif =
+	ethernet_main_intf_get (hw ? hw->hw_if_index : ~0);
+      is_pvid_port =
+	(mif->pvid_vid != 0 && mif->pvid_sw_if_index == sw_if_index);
+
+      if (sub_sw->sub.eth.flags.one_tag && !is_pvid_port)
 	{
 	  n_bytes += sizeof (ethernet_vlan_header_t);
 	}
-      else if (sub_sw->sub.eth.flags.two_tags)
+      else if (sub_sw->sub.eth.flags.two_tags && !is_pvid_port)
 	{
 	  n_bytes += 2 * (sizeof (ethernet_vlan_header_t));
 	}
@@ -126,7 +140,8 @@ ethernet_build_rewrite (vnet_main_t * vnm,
 	clib_memset (h->dst_address, ~0, sizeof (h->dst_address));	/* broadcast */
     }
 
-  if (PREDICT_FALSE (!is_p2p) && sub_sw->sub.eth.flags.one_tag)
+  if (PREDICT_FALSE (!is_p2p) && !is_pvid_port &&
+      sub_sw->sub.eth.flags.one_tag)
     {
       ethernet_vlan_header_t *outer = (void *) (h + 1);
 
@@ -138,7 +153,8 @@ ethernet_build_rewrite (vnet_main_t * vnm,
       outer->type = clib_host_to_net_u16 (type);
 
     }
-  else if (PREDICT_FALSE (!is_p2p) && sub_sw->sub.eth.flags.two_tags)
+  else if (PREDICT_FALSE (!is_p2p) && !is_pvid_port &&
+	   sub_sw->sub.eth.flags.two_tags)
     {
       ethernet_vlan_header_t *outer = (void *) (h + 1);
       ethernet_vlan_header_t *inner = (void *) (outer + 1);
@@ -1217,3 +1233,103 @@ ethernet_config (vlib_main_t * vm, unformat_input_t * input)
 }
 
 VLIB_CONFIG_FUNCTION (ethernet_config, "ethernet");
+
+/* -------------------------------------------------------------------------
+ * PVID（Port VLAN ID）支持：标准交换机 access / native VLAN 语义
+ *
+ * 背景：
+ *   VPP 原生的 untagged 分类只解决"无标签帧由哪个接口接收"，
+ *   无法表达"该端口属于哪个 VLAN（PVID）"，也无法在出向对
+ *   PVID 对应的 BD 去标签。这里补充端口级 PVID。
+ *
+ * 语义：
+ *   - 入向：无标签帧被归类到 pvid_sw_if_index（典型为该端口的
+ *     untagged 子接口或 BD 成员接口），从而进入 PVID 对应 BD；
+ *   - 出向：若目的接口物理口的 pvid_vid == bd_id，则输出无标签帧。
+ * ------------------------------------------------------------------------- */
+
+/*
+ * 取物理口（hw_if_index）对应的 main_intf_t；不存在时分配。
+ * 与 ethernet_sw_interface_get_config 中的 main_intfs 使用同一张表，
+ * 保证 PVID 配置与子接口配置共享同一物理口上下文。
+ */
+main_intf_t *
+ethernet_main_intf_get (u32 hw_if_index)
+{
+  ethernet_main_t *em = &ethernet_main;
+
+  vec_validate (em->main_intfs, hw_if_index);
+  return vec_elt_at_index (em->main_intfs, hw_if_index);
+}
+
+/*
+ * 设置端口 PVID。
+ *
+ * 参数：
+ *   hi               : 物理口（以太网 hw interface）；
+ *   pvid_sw_if_index : 接收无标签帧的 sw_if_index（~0 等价于清除）；
+ *   vid              : PVID 值，范围 1..4094。
+ *
+ * 注意：这里只记录 PVID 配置，不创建/删除任何接口；调用方需保证
+ * pvid_sw_if_index 是已存在的以太网（子）接口。
+ */
+int
+ethernet_interface_set_pvid (vnet_hw_interface_t *hi, u32 pvid_sw_if_index,
+			     u16 vid)
+{
+  main_intf_t *mif;
+
+  if (!hi || hi->hw_class_index != ethernet_hw_interface_class.index)
+    return -1;
+
+  /* PVID 0 表示清除；其余必须落在合法 VLAN 范围 */
+  if (pvid_sw_if_index == ~0 || vid == 0)
+    {
+      ethernet_interface_clear_pvid (hi);
+      return 0;
+    }
+  if (vid > 4094)
+    return -1;
+
+  mif = ethernet_main_intf_get (hi->hw_if_index);
+  mif->pvid_sw_if_index = pvid_sw_if_index;
+  mif->pvid_vid = vid;
+  /*
+   * 复用该接口在子接口表中的标志（L2 模式等），避免无标签帧被
+   * 误判为 L3。若该接口没有配置项，则默认按 L2 处理。
+   *
+   * 说明：ethernet_sw_interface_get_config 是 node.c 内部函数，
+   * 这里不直接依赖；PVID 的目标接口在调用方（vpp-sdk）中已保证
+   * 处于 L2（已挂 BD），因此按 L2 记录即可。
+   */
+  mif->pvid_flags = SUBINT_CONFIG_VALID | SUBINT_CONFIG_L2;
+  return 0;
+}
+
+void
+ethernet_interface_clear_pvid (vnet_hw_interface_t *hi)
+{
+  main_intf_t *mif;
+
+  if (!hi || hi->hw_class_index != ethernet_hw_interface_class.index)
+    return;
+  mif = ethernet_main_intf_get (hi->hw_if_index);
+  mif->pvid_sw_if_index = ~0;
+  mif->pvid_flags = 0;
+  mif->pvid_vid = 0;
+}
+
+/*
+ * 出向判断：目的接口所在物理口是否把该 BD 当作 native VLAN（PVID）。
+ * 约定 bd_id == vid（本项目 VLAN 建模），因此直接比较 pvid_vid 与 bd_id。
+ */
+int
+ethernet_hw_is_pvid_vlan (vnet_hw_interface_t *hi, u32 bd_id)
+{
+  main_intf_t *mif;
+
+  if (!hi || hi->hw_class_index != ethernet_hw_interface_class.index)
+    return 0;
+  mif = ethernet_main_intf_get (hi->hw_if_index);
+  return (mif->pvid_vid != 0 && mif->pvid_vid == (u16) bd_id);
+}

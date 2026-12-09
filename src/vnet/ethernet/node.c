@@ -2055,6 +2055,24 @@ ethernet_sw_interface_add_del (vnet_main_t * vnm,
 
   if (!is_create)
     {
+      /*
+       * 接口删除：清理指向该接口的 PVID 配置，避免残留悬空索引。
+       * PVID 可能配在物理口上（pvid_sw_if_index 指向 untagged 子接口），
+       * 也可能配置的接口本身就是被删除的对象，两种情况都要处理。
+       */
+      {
+	main_intf_t *amif;
+	vnet_hw_interface_t *ahi =
+	  vnet_get_sup_hw_interface (vnm, sw_if_index);
+	if (ahi)
+	  {
+	    amif = ethernet_main_intf_get (ahi->hw_if_index);
+	    if (amif->pvid_vid != 0 &&
+		(amif->pvid_sw_if_index == sw_if_index ||
+		 amif->pvid_sw_if_index == ~0))
+	      ethernet_interface_clear_pvid (ahi);
+	  }
+      }
       subint->flags = 0;
       return error;
     }

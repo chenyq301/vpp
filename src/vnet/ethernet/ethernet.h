@@ -208,6 +208,23 @@ typedef struct
   subint_config_t default_subint;
   u16 dot1q_vlans;		// pool id for vlan table
   u16 dot1ad_vlans;		// pool id for vlan table
+
+  /*
+   * 端口 PVID（Port VLAN ID），用于实现标准交换机 access / native VLAN 语义。
+   *
+   * 设计要点：
+   *   - pvid_sw_if_index：接收无标签帧时使用的接口（通常是该端口的
+   *     untagged 子接口，或 BD 成员接口）。~0 表示未配置 PVID。
+   *   - pvid_l2/flags：来自该接口的 subint_config_t，避免每次查表。
+   *   - pvid_vid：PVID 值（1..4094），出向判断"是否为本端口的 native
+   *     VLAN"时使用：若出向 BD 对应 VLAN == pvid_vid，则去标签输出。
+   *
+   * 该结构只描述端口的 PVID 配置；VLAN 隔离仍由各子接口的匹配规则
+   * 与 BD 成员关系保证，PVID 不改写这些语义。
+   */
+  u32 pvid_sw_if_index;
+  u32 pvid_flags;		// SUBINT_CONFIG_* 标志，取自 pvid 接口
+  u16 pvid_vid;			// 0 表示未启用
 } main_intf_t;
 
 typedef struct
@@ -522,6 +539,26 @@ eth_identify_subint (vnet_hw_interface_t * hi,
   if ((subint->flags & match_flags) == match_flags)
     goto matched;
 
+  /*
+   * PVID（access / native VLAN）补充：
+   *   当本端口配置了 PVID，且报文带 0 个标签时，优先归类到该端口的
+   *   PVID 接口。这样可以支持"trunk 口同时承载 tagged VID + native
+   *   VLAN（无标签）"：带标签帧仍按上方单/双 tag 精确匹配，无标签帧
+   *   落到 PVID 接口进入 native VLAN 的 BD。
+   *
+   * 注意：仅在 match_flags 只要求 MATCH_0_TAG 时生效，避免影响
+   * 带标签帧的匹配结果；PVID 接口自身仍需是 L2 且有效。
+   */
+  if (PREDICT_FALSE (main_intf->pvid_vid != 0 &&
+		     (match_flags == (SUBINT_CONFIG_VALID |
+				      SUBINT_CONFIG_MATCH_0_TAG)) &&
+		     (main_intf->pvid_flags & SUBINT_CONFIG_VALID)))
+    {
+      *new_sw_if_index = main_intf->pvid_sw_if_index;
+      *is_l2 = main_intf->pvid_flags & SUBINT_CONFIG_L2;
+      return 1;
+    }
+
   // No matching subinterface
   *new_sw_if_index = ~0;
   *error0 = ETHERNET_ERROR_UNKNOWN_VLAN;
@@ -557,6 +594,27 @@ u8 *ethernet_build_rewrite (vnet_main_t * vnm,
 			    u32 sw_if_index,
 			    vnet_link_t link_type, const void *dst_address);
 void ethernet_input_init (vlib_main_t * vm, ethernet_main_t * em);
+
+/*
+ * PVID（Port VLAN ID）API：实现标准交换机 access / native VLAN 语义。
+ *
+ * 使用方式（典型）：
+ *   1) 端口用 untagged 子接口（或父接口）接收无标签帧；
+ *   2) 调 ethernet_interface_set_pvid(hw, pvid_sw_if_index, vid)
+ *      把该端口无标签帧归类到 pvid_sw_if_index，并记录 vid；
+ *   3) 出向时若目的 BD 的 VLAN 等于 pvid_vid，则输出无标签帧。
+ *
+ * 返回值：0 成功；-1 参数错误（非以太网口 / vid 越界）。
+ */
+int ethernet_interface_set_pvid (vnet_hw_interface_t *hi,
+				 u32 pvid_sw_if_index, u16 vid);
+void ethernet_interface_clear_pvid (vnet_hw_interface_t *hi);
+main_intf_t *ethernet_main_intf_get (u32 hw_if_index);
+/*
+ * 判断出向接口是否应去标签：当该接口所在物理口的 PVID 等于
+ * bd 对应 VLAN（bd_id == vid 约定）时，输出无标签帧。
+ */
+int ethernet_hw_is_pvid_vlan (vnet_hw_interface_t *hi, u32 bd_id);
 
 extern vlib_node_registration_t ethernet_input_node;
 

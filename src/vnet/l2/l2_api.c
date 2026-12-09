@@ -20,6 +20,7 @@
 #include <vnet/l2/l2_bd.h>
 #include <vnet/l2/l2_bvi.h>
 #include <vnet/l2/l2_arp_term.h>
+#include <vnet/ethernet/ethernet.h>
 #include <vnet/ip/ip_types_api.h>
 #include <vnet/ethernet/ethernet_types_api.h>
 
@@ -1050,6 +1051,46 @@ static void
   BAD_BD_ID_LABEL;
 out:
   REPLY_MACRO (VL_API_SW_INTERFACE_SET_L2_BRIDGE_REPLY);
+}
+
+static void
+  vl_api_sw_interface_set_pvid_t_handler
+  (vl_api_sw_interface_set_pvid_t * mp)
+{
+  vl_api_sw_interface_set_pvid_reply_t *rmp;
+  vnet_main_t *vnm = vnet_get_main ();
+  u32 sw_if_index = ntohl (mp->sw_if_index);
+  u32 pvid_sw_if_index = ntohl (mp->pvid_sw_if_index);
+  u16 pvid_vid = ntohs (mp->pvid_vid);
+  vnet_hw_interface_t *hi;
+  int rv = 0;
+
+  VALIDATE_SW_IF_INDEX (mp);
+
+  /* 只允许以太网口配置 PVID；PVID 值 1..4094 或 0（清除）。 */
+  hi = vnet_get_sup_hw_interface (vnm, sw_if_index);
+  if (!hi || hi->hw_class_index != ethernet_hw_interface_class.index)
+    {
+      rv = VNET_API_ERROR_NON_ETHERNET;
+      goto out;
+    }
+  if (pvid_vid > 4094)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      goto out;
+    }
+  /* 清除：pvid_vid == 0 或 pvid_sw_if_index == ~0 */
+  if (pvid_vid == 0 || pvid_sw_if_index == ~0)
+    ethernet_interface_clear_pvid (hi);
+  else if (ethernet_interface_set_pvid (hi, pvid_sw_if_index, pvid_vid) != 0)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      goto out;
+    }
+
+  BAD_SW_IF_INDEX_LABEL;
+out:
+  REPLY_MACRO (VL_API_SW_INTERFACE_SET_PVID_REPLY);
 }
 
 static void
