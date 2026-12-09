@@ -280,10 +280,21 @@ typedef struct
 {
   u32 sw_if_index;
   u8 af;
+  u8 af_pad[3];
   u16 l4_src;
   u16 l4_dst;
   u8 proto;
   u8 has_l4;
+  u8 has_addr;			/* 1 = src/dst 有效 */
+  u8 _pad[2];
+  /* 报文源/目的地址：IPv4 只用前 4 字节。
+   *
+   * 说明（缺陷修复）：
+   *   告警结构 laguard_alert_t 里有 src/dst，但此前 pkt_ctx 没有这两个
+   *   字段，laguard_alert_add() 又以 clib_memset 全零初始化，导致上报
+   *   的告警地址恒为 0.0.0.0。这里补齐字段，并在节点里按实际 IP 头填充。 */
+  u8 src[16];
+  u8 dst[16];
 } laguard_pkt_ctx_t;
 
 /* ---------------- 各层接口 ---------------- */

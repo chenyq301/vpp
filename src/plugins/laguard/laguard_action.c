@@ -60,7 +60,13 @@ laguard_alert_add (vlib_main_t *vm, laguard_per_thread_t *pt,
   a.dst_port = c->l4_dst;
   a.pkt_len = pkt_len;
   a.ts = vlib_time_now (vm);
-  /* 只有地址，不含内容；addr 由 pkt_ctx 填入 src/dst（见 laguard_node.c） */
+  /* 地址由节点在解析 IP 头时填入 pkt_ctx（has_addr 标记有效性）。
+   * 此前这里漏拷贝，导致告警地址恒为 0.0.0.0。 */
+  if (c->has_addr)
+    {
+      clib_memcpy (a.src, c->src, sizeof (a.src));
+      clib_memcpy (a.dst, c->dst, sizeof (a.dst));
+    }
   clib_fifo_add1 (pt->alerts, a);
   (void) s;
 }

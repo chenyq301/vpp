@@ -399,3 +399,19 @@ VLIB_CLI_COMMAND (urpf_accept_command, static) = {
   .function = urpf_cli_accept,
   .short_help = "urpf-accept [table <table-id>] [add|del] <PREFIX>",
 };
+
+/*
+ * scanguard 扩展（本地补丁）：导出 uRPF 模式查询函数，供其它插件通过
+ * vlib_get_plugin_symbol("urpf_plugin.so", "urpf_get_mode") 调用。
+ * 原因：urpf_cfgs 在插件内为 hidden 可见性，外部 dlsym 不可见。
+ * 返回 URPF_MODE_OFF 表示接口未配置或越界。
+ */
+__clib_export urpf_mode_t
+urpf_get_mode (ip_address_family_t af, vlib_dir_t dir, u32 sw_if_index)
+{
+  if (af >= N_AF || dir >= VLIB_N_DIR)
+    return URPF_MODE_OFF;
+  if (sw_if_index >= vec_len (urpf_cfgs[af][dir]))
+    return URPF_MODE_OFF;
+  return urpf_cfgs[af][dir][sw_if_index].mode;
+}

@@ -202,6 +202,12 @@ laguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame,
 	  prot = ip4->protocol;
 	  ctx.proto = prot;
 
+	  /* 填写告警用源/目的地址（IPv4 只占前 4 字节，其余保持 0）。
+	   * 必须在任何 goto actions 之前完成，否则命中点越靠前告警地址越可能为空。 */
+	  clib_memcpy (ctx.src, &ip4->src_address, sizeof (ip4_address_t));
+	  clib_memcpy (ctx.dst, &ip4->dst_address, sizeof (ip4_address_t));
+	  ctx.has_addr = 1;
+
 	  /* A01 Land：src == dst，且 dst 不在 0.0.0.0/8 */
 	  if ((ic->enabled_bitmap & (1u << LAGUARD_ATTACK_LAND))
 	      && ip4->src_address.as_u32 == ip4->dst_address.as_u32
@@ -306,6 +312,11 @@ laguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame,
 	  pay_len = clib_net_to_host_u16 (ip6->payload_length);
 	  prot = ip6->protocol;
 	  ctx.proto = prot;
+
+	  /* 填写告警用源/目的地址（IPv6 16 字节）。 */
+	  clib_memcpy (ctx.src, &ip6->src_address, sizeof (ip6_address_t));
+	  clib_memcpy (ctx.dst, &ip6->dst_address, sizeof (ip6_address_t));
+	  ctx.has_addr = 1;
 
 	  /* A02 Land v6 */
 	  if ((ic->enabled_bitmap & (1u << LAGUARD_ATTACK_LAND_V6))
