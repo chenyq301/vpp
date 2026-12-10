@@ -341,6 +341,43 @@ sg_alert_allow (f64 now)
   return 1;
 }
 
+/* 告警入队（M1b）：限速通过则计 alerted 并写入事件环形队列；否则计 alert_dropped。
+ * 调用方持有 lock。事件环满时计 alert_ring_full（告警计数仍然成立）。 */
+static void
+sg_alert_emit (u32 sw, int attack, scanguard_disp_t eff, const sg_pkt_t *p, f64 now)
+{
+  scanguard_main_t *sm = &scanguard_main;
+  scanguard_alert_ev_t *ev;
+  u32 next;
+
+  if (!sg_alert_allow (now))
+    {
+      SG_INC (sw, attack, alert_dropped);
+      return;
+    }
+  SG_INC (sw, attack, alerted);
+
+  next = (sm->alert_ring_head + 1) % SG_ALERT_RING;
+  if (next == sm->alert_ring_tail)
+    {
+      sm->alert_ring_full++;
+      return;
+    }
+  ev = &sm->alert_ring[sm->alert_ring_head];
+  clib_memset (ev, 0, sizeof (*ev));
+  ev->sw_if_index = sw;
+  ev->attack = attack;
+  ev->action = (u8) eff;
+  ev->af = p->af;
+  ev->proto = p->proto;
+  ev->dport = p->dport;
+  clib_memcpy (ev->src, p->src, 16);
+  clib_memcpy (ev->dst, p->dst, 16);
+  ev->count = (u32) sg_ctr (sw, attack)->hits;
+  ev->ts = now;
+  sm->alert_ring_head = next;
+}
+
 /* LIMIT 令牌桶：速率 limit_pps，容量 limit_pps（1 秒令牌）；返回 1 表示放行 */
 static int
 sg_limit_take (scanguard_src_t *s, f64 now)
@@ -623,7 +660,7 @@ sg_process (vlib_main_t *vm, u32 sw, vlib_buffer_t *b)
     if (matched & (1u << i))
       SG_INC (sw, i, hits);
 
-  /* 7) 对触发的检测点执行动作（门控后取最强去向） */
+  /* 7) 对触发的检测点执行动作（门控后取最强去向）；告警在最终去向确定后记账并入队（M1b） */
   for (i = 0; i < SG_ATTACK_N; i++)
     {
       scanguard_attack_cfg_t *cfg;
@@ -669,14 +706,6 @@ sg_process (vlib_main_t *vm, u32 sw, vlib_buffer_t *b)
 	    }
 	}
 
-      if (alert)
-	{
-	  if (sg_alert_allow (now))
-	    SG_INC (sw, i, alerted);
-	  else
-	    SG_INC (sw, i, alert_dropped);
-	}
-
       if (eff == SG_DISP_BLOCK)
 	{
 	  if (!s)
@@ -692,17 +721,14 @@ sg_process (vlib_main_t *vm, u32 sw, vlib_buffer_t *b)
 	    {
 	      /* 表满或源表满：降级为告警（设计 §6.2 第 4 条） */
 	      eff = SG_DISP_PASS;
-	      if (sg_alert_allow (now))
-		SG_INC (sw, i, alerted);
-	      else
-		SG_INC (sw, i, alert_dropped);
+	      alert = 1;
 	    }
 	}
       else if (eff == SG_DISP_DROP)
 	SG_INC (sw, i, dropped);
       else if (eff == SG_DISP_LIMIT)
 	{
-	  /* 令牌不足：本包丢弃并计入 limited（不计入 dropped） */
+	  /* 令牌不足：本包丢弃并计入 limited（不计入 dropped）；令牌足够则最终去向为 PASS */
 	  if (!s)
 	    s = sg_src_get (p.af, p.src, now);
 	  if (s && !sg_limit_take (s, now))
@@ -710,9 +736,14 @@ sg_process (vlib_main_t *vm, u32 sw, vlib_buffer_t *b)
 	      SG_INC (sw, i, limited);
 	      limit_drop = 1;
 	    }
+	  else
+	    eff = SG_DISP_PASS;
 	}
       else if (eff == SG_DISP_COPY)
 	SG_INC (sw, i, copied);
+
+      if (alert)
+	sg_alert_emit (sw, i, eff, &p, now);
 
       if (sg_disp_stronger (eff, best))
 	{

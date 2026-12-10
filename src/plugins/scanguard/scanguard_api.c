@@ -393,6 +393,133 @@ vl_api_scanguard_stats_dump_t_handler (vl_api_scanguard_stats_dump_t *mp)
     }
 }
 
+/* ---------------- 告警订阅与事件（M1b） ---------------- */
+
+static void
+vl_api_scanguard_want_alerts_t_handler (vl_api_scanguard_want_alerts_t *mp)
+{
+  vl_api_scanguard_want_alerts_reply_t *rmp;
+  scanguard_main_t *sm = &scanguard_main;
+  vl_api_registration_t *rp;
+  u32 ci, pos;
+  int rv = 0;
+
+  /* 保存 registration 自身的 client_index（网络序），与 VPP interface 事件订阅一致；
+   * 直接保存请求里的 mp->client_index 会在投递时查错 registration（字节序问题）。
+   * 订阅列表只在主线程读写（与 process 节点同线程），无需加锁。 */
+  rp = vl_api_client_index_to_registration (mp->client_index);
+  if (!rp)
+    {
+      rv = VNET_API_ERROR_INVALID_VALUE;
+      REPLY_MACRO (VL_API_SCANGUARD_WANT_ALERTS_REPLY);
+      return;
+    }
+  ci = mp->client_index;
+  pos = vec_search (sm->alert_clients, ci);
+  if (mp->enable && pos == ~0)
+    vec_add1 (sm->alert_clients, ci);
+  else if (!mp->enable && pos != ~0)
+    vec_del1 (sm->alert_clients, pos);
+
+  REPLY_MACRO (VL_API_SCANGUARD_WANT_ALERTS_REPLY);
+}
+
+/* 数据面去向（SG_DISP_*）到 API action_taken 的映射（07 §4.1） */
+static u8
+sg_disp_to_api_action (u8 eff)
+{
+  switch (eff)
+    {
+    case SG_DISP_DROP:
+      return 1;
+    case SG_DISP_BLOCK:
+      return 2;
+    case SG_DISP_LIMIT:
+      return 3;
+    case SG_DISP_COPY:
+      return 4;
+    default:
+      return 0;
+    }
+}
+
+/*
+ * 取出环形队列中的全部告警，并投递给所有订阅者。
+ * 环形队列由 lock 保护：先在锁内复制到本地向量，锁外发送消息。
+ * 无订阅者时直接丢弃（计数已在数据面完成）。
+ */
+void
+scanguard_alert_drain (vlib_main_t *vm)
+{
+  scanguard_main_t *sm = &scanguard_main;
+  scanguard_alert_ev_t *batch = 0, *ev;
+
+  (void) vm;
+  clib_spinlock_lock (&sm->lock);
+  while (sm->alert_ring_tail != sm->alert_ring_head)
+    {
+      vec_add1 (batch, sm->alert_ring[sm->alert_ring_tail]);
+      sm->alert_ring_tail = (sm->alert_ring_tail + 1) % SG_ALERT_RING;
+    }
+  clib_spinlock_unlock (&sm->lock);
+
+  if (!vec_len (sm->alert_clients))
+    sm->alert_no_subscriber += vec_len (batch);
+
+  vec_foreach (ev, batch)
+  {
+    u32 i;
+
+    for (i = 0; i < vec_len (sm->alert_clients); i++)
+      {
+	u32 ci = sm->alert_clients[i];
+	vl_api_registration_t *rp = vl_api_client_index_to_registration (ci);
+	vl_api_scanguard_alert_t *mp;
+
+	if (!rp || !vl_api_can_send_msg (rp))
+	  continue;
+	mp = vl_msg_api_alloc (sizeof (*mp));
+	clib_memset (mp, 0, sizeof (*mp));
+	mp->_vl_msg_id = htons (VL_API_SCANGUARD_ALERT + sm->msg_id_base);
+	mp->client_index = ci;
+	mp->sw_if_index = htonl (ev->sw_if_index);
+	mp->attack = ev->attack;
+	mp->action_taken = sg_disp_to_api_action (ev->action);
+	mp->table_id = 0;
+	sg_addr_to_api (&mp->src, ev->af, ev->src);
+	sg_addr_to_api (&mp->dst, ev->af, ev->dst);
+	mp->proto = ev->proto;
+	mp->dport = htons (ev->dport);
+	mp->count = htonl (ev->count);
+	mp->ts_ms = clib_host_to_net_u64 ((u64) (ev->ts * 1000.0));
+	vl_api_send_msg (rp, (u8 *) mp);
+	sm->alert_delivered++;
+      }
+  }
+  vec_free (batch);
+}
+
+/* process 节点：每 100 ms 投递一次告警（M1b；数据面不直接发送消息） */
+static uword
+scanguard_alert_process (vlib_main_t *vm, vlib_node_runtime_t *rt,
+			 vlib_frame_t *f)
+{
+  (void) rt;
+  (void) f;
+  while (1)
+    {
+      vlib_process_suspend (vm, 0.1);
+      scanguard_alert_drain (vm);
+    }
+  return 0;
+}
+
+VLIB_REGISTER_NODE (scanguard_alert_process_node) = {
+  .function = scanguard_alert_process,
+  .type = VLIB_NODE_TYPE_PROCESS,
+  .name = "scanguard-alert-process",
+};
+
 /* ---------------- 注册 ---------------- */
 
 #include <scanguard/scanguard.api.c>
@@ -400,7 +527,24 @@ vl_api_scanguard_stats_dump_t_handler (vl_api_scanguard_stats_dump_t *mp)
 static clib_error_t *
 scanguard_api_hookup (vlib_main_t *vm)
 {
+  vl_msg_api_msg_config_t c;
+
   scanguard_main.msg_id_base = setup_message_id_table ();
+  /* 事件消息没有 handler，生成代码不会为其注册配置；不注册则 msg_data 长度不够，
+   * vl_socket_api_send 会报 "id out of range" 并丢弃消息。 */
+  c = (vl_msg_api_msg_config_t){
+    .id = VL_API_SCANGUARD_ALERT + scanguard_main.msg_id_base,
+    .name = "scanguard_alert",
+    .handler = 0,
+    .endian = vl_api_scanguard_alert_t_endian,
+    .format_fn = vl_api_scanguard_alert_t_format,
+    .traced = 1,
+    .tojson = vl_api_scanguard_alert_t_tojson,
+    .fromjson = vl_api_scanguard_alert_t_fromjson,
+    .calc_size = vl_api_scanguard_alert_t_calc_size,
+    .is_autoendian = 0,
+  };
+  vl_msg_api_config (&c);
   (void) vm;
   return 0;
 }

@@ -242,6 +242,23 @@ typedef struct
   u32 prev;
 } scanguard_dst_t;
 
+/* 告警事件记录（M1b）：数据面写入环形队列，process 节点在主线程转为 scanguard_alert 事件。
+ * action 为数据面去向 SG_DISP_*（投递时映射为 API 的 action_taken）。 */
+#define SG_ALERT_RING 1024
+typedef struct
+{
+  u32 sw_if_index;
+  u8 attack;
+  u8 action;			/* scanguard_disp_t */
+  u8 af;
+  u8 proto;
+  u16 dport;
+  u8 src[16];
+  u8 dst[16];
+  u32 count;			/* 该检测点在该接口的累计命中数（截断到 u32） */
+  f64 ts;			/* vlib_time_now 秒 */
+} scanguard_alert_ev_t;
+
 /* 每 worker 不需要单独结构：数据面共享结构由 scanguard_main.lock 保护 */
 typedef struct
 {
@@ -271,6 +288,15 @@ typedef struct
   /* 告警限速窗口 */
   f64 alert_window_start;
   u32 alert_sent;
+
+  /* 告警事件（M1b）：环形队列由 lock 保护；订阅者在主线程维护 */
+  scanguard_alert_ev_t alert_ring[SG_ALERT_RING];
+  u32 alert_ring_head;
+  u32 alert_ring_tail;
+  u64 alert_ring_full;
+  u32 *alert_clients;		/* 订阅 scanguard_alert 的 client_index 列表 */
+  u64 alert_delivered;		/* 已投递的事件消息数（每个订阅者计一次） */
+  u64 alert_no_subscriber;	/* 无订阅者时丢弃的告警数 */
 
   /* 统计：表满等全局计数 */
   u64 src_table_full;
@@ -319,6 +345,7 @@ int scanguard_cfg_block_del (vlib_main_t *vm, u8 af, const u8 *addr);
 int scanguard_cfg_block_clear (vlib_main_t *vm);
 int scanguard_cfg_prefix (vlib_main_t *vm, u8 is_add, u8 kind, u8 af, u8 len,
 			  const u8 *addr);
+void scanguard_alert_drain (vlib_main_t *vm);
 void sg_prefix_change_cfg (scanguard_kind_t k, const scanguard_prefix_t *np,
 			   int add);
 

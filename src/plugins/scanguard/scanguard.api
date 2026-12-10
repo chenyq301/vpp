@@ -2,8 +2,7 @@
  * SPDX-License-Identifier: Apache-2.0
  * scanguard.api - 扫描探测防护插件的 binary API（M1：配置、查询、统计）
  *
- * 对应设计：~/opencode/vpp-sdk/scanguard/07-VPP-SDK接口设计.md §4。
- * 本文件不含告警事件（scanguard_want_alerts / scanguard_alert），留待 M1b。
+ * 对应设计：~/opencode/vpp-sdk/scanguard/07-VPP-SDK接口设计.md §4（M1 + M1b 告警事件）。
  *
  * 约定（来自 laguard 的踩坑记录）：
  *   - 每个 define 都有 autoreply 或 service 覆盖；
@@ -215,7 +214,36 @@ define scanguard_stats_details {
   u64 alert_dropped;
 };
 
+/* ---------------- 告警订阅与事件（M1b） ---------------- */
+
+autoreply define scanguard_want_alerts {
+  u32 client_index;
+  u32 context;
+  u8 enable;
+  u8 _pad[3];
+};
+
+/* 事件：每条告警一个事件（07 §4.1）；action_taken 为最终去向 */
+define scanguard_alert {
+  u32 client_index;		/* 按注册客户端投递（VPP 惯例，无 context） */
+  u32 sw_if_index;
+  u8 attack;			/* scanguard_attack_t */
+  u8 action_taken;		/* 0 alert 1 drop 2 block 3 limit 4 copy */
+  u32 table_id;			/* M1 固定为 0（D-4） */
+  vl_api_address_t src;
+  vl_api_address_t dst;
+  u8 proto;
+  u16 dport;
+  u32 count;
+  u64 ts_ms;
+};
+
 /* ---------------- service 声明 ---------------- */
+
+service {
+  rpc scanguard_want_alerts returns scanguard_want_alerts_reply
+    events scanguard_alert;
+};
 
 service {
   rpc scanguard_caps_get returns scanguard_caps_get_reply;

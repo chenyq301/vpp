@@ -431,6 +431,33 @@ VLIB_CLI_COMMAND (sg_clear_command, static) = {
 /* ---------------- show ---------------- */
 
 static clib_error_t *
+sg_show_alert (vlib_main_t *vm, unformat_input_t *input,
+	       vlib_cli_command_t *cmd)
+{
+  scanguard_main_t *sm = &scanguard_main;
+  u32 pending = (sm->alert_ring_head + SG_ALERT_RING - sm->alert_ring_tail) %
+    SG_ALERT_RING;
+
+  (void) input;
+  (void) cmd;
+  vlib_cli_output (vm, "subscribers       : %u", vec_len (sm->alert_clients));
+  vlib_cli_output (vm, "ring pending      : %u / %u", pending, SG_ALERT_RING - 1);
+  vlib_cli_output (vm, "ring full         : %llu",
+		   (unsigned long long) sm->alert_ring_full);
+  vlib_cli_output (vm, "delivered         : %llu",
+		   (unsigned long long) sm->alert_delivered);
+  vlib_cli_output (vm, "no subscriber    : %llu",
+		   (unsigned long long) sm->alert_no_subscriber);
+  return 0;
+}
+
+VLIB_CLI_COMMAND (sg_show_alert_command, static) = {
+  .path = "show scanguard alert",
+  .short_help = "show scanguard alert",
+  .function = sg_show_alert,
+};
+
+static clib_error_t *
 sg_show_global (vlib_main_t *vm, unformat_input_t *input,
 		vlib_cli_command_t *cmd)
 {
@@ -453,6 +480,8 @@ sg_show_global (vlib_main_t *vm, unformat_input_t *input,
 		   (unsigned long long) sm->pair_overflow);
   vlib_cli_output (vm, "block table full  : %llu",
 		   (unsigned long long) sm->block_table_full);
+  vlib_cli_output (vm, "alert ring full   : %llu",
+		   (unsigned long long) sm->alert_ring_full);
   vlib_cli_output (vm, "cli set allowed   : %s",
 		   sm->cli_allow_set ? "yes" : "no");
   return 0;
