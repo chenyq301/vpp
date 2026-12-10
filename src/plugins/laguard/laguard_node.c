@@ -142,7 +142,7 @@ laguard_ip6_frag_parse (vlib_main_t *vm, vlib_buffer_t *b, ip6_header_t *ip6,
 
 always_inline u32
 laguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame,
-		int is_v4, u32 next_normal)
+		int is_v4, int from_l2, u32 next_normal)
 {
   u32 *from = vlib_frame_vector_args (frame);
   u32 n_left = frame->n_vectors;
@@ -168,6 +168,7 @@ laguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame,
       u32 off = 0, flen = 0, frag_id = 0;
       u8 rsv = 0;
       u16 act = 0;
+      u16 l2_adv = 0;		/* L2 入口前移的字节数，处理完必须还原 */
 
       bi = &bis[frame->n_vectors - n_left];
       *bi = from[frame->n_vectors - n_left];
@@ -177,6 +178,27 @@ laguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame,
       if (sw_if_index >= vec_len (s->ifcfg)
 	  || s->ifcfg[sw_if_index].enabled_bitmap == 0)
 	goto pass;
+
+      /*
+       * L2 入口（l2-input-ip4 / l2-input-ip6 弧）：
+       *
+       * 这两条弧里报文**仍带以太网头**（VPP 尚未剥除），
+       * L2 头长度（含 802.1Q / 802.1ad tag）由 ethernet-input 记录在
+       * vnet_buffer(b)->l2.l2_len。
+       *
+       * 处理方式：前移定位 IP 头 -> 正常检测 -> 在 done 标签处还原，
+       * 否则后续 l2-learn / l2-fwd 拿到的指针会错位。
+       */
+      if (from_l2)
+	{
+	  u16 l2len = vnet_buffer (b[0])->l2.l2_len;
+
+	  if (l2len == 0 || l2len > b[0]->current_length)
+	    goto pass;
+
+	  vlib_buffer_advance (b[0], l2len);
+	  l2_adv = l2len;
+	}
 
       ic = &s->ifcfg[sw_if_index];
       frame_len = vlib_buffer_length_in_chain (vm, b[0]);
@@ -474,6 +496,12 @@ laguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame,
 	}
 
     done:
+      /* 还原 L2 入口的前移，保证后续节点拿到原始以太网帧。 */
+      if (l2_adv)
+	{
+	  b[0]->current_data -= l2_adv;
+	  b[0]->current_length += l2_adv;
+	}
       from++;
       next++;
       n_left--;
@@ -489,41 +517,65 @@ laguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node, vlib_frame_t *frame,
 VLIB_NODE_FN (laguard_ip4_node) (vlib_main_t *vm, vlib_node_runtime_t *node,
 				 vlib_frame_t *frame)
 {
-  return laguard_inline (vm, node, frame, 1, LAGUARD_INPUT_NEXT_NORMAL);
+  return laguard_inline (vm, node, frame, 1, 0, LAGUARD_INPUT_NEXT_NORMAL);
 }
 
 VLIB_NODE_FN (laguard_ip4_mcast_node) (vlib_main_t *vm,
 				       vlib_node_runtime_t *node,
 				       vlib_frame_t *frame)
 {
-  return laguard_inline (vm, node, frame, 1, LAGUARD_INPUT_NEXT_NORMAL);
+  return laguard_inline (vm, node, frame, 1, 0, LAGUARD_INPUT_NEXT_NORMAL);
 }
 
 VLIB_NODE_FN (laguard_ip4_local_node) (vlib_main_t *vm,
 				       vlib_node_runtime_t *node,
 				       vlib_frame_t *frame)
 {
-  return laguard_inline (vm, node, frame, 1, LAGUARD_INPUT_NEXT_NORMAL);
+  return laguard_inline (vm, node, frame, 1, 0, LAGUARD_INPUT_NEXT_NORMAL);
 }
 
 VLIB_NODE_FN (laguard_ip6_node) (vlib_main_t *vm, vlib_node_runtime_t *node,
 				 vlib_frame_t *frame)
 {
-  return laguard_inline (vm, node, frame, 0, LAGUARD_INPUT_NEXT_NORMAL);
+  return laguard_inline (vm, node, frame, 0, 0, LAGUARD_INPUT_NEXT_NORMAL);
 }
 
 VLIB_NODE_FN (laguard_ip6_mcast_node) (vlib_main_t *vm,
 				       vlib_node_runtime_t *node,
 				       vlib_frame_t *frame)
 {
-  return laguard_inline (vm, node, frame, 0, LAGUARD_INPUT_NEXT_NORMAL);
+  return laguard_inline (vm, node, frame, 0, 0, LAGUARD_INPUT_NEXT_NORMAL);
 }
 
 VLIB_NODE_FN (laguard_ip6_local_node) (vlib_main_t *vm,
 				       vlib_node_runtime_t *node,
 				       vlib_frame_t *frame)
 {
-  return laguard_inline (vm, node, frame, 0, LAGUARD_INPUT_NEXT_NORMAL);
+  return laguard_inline (vm, node, frame, 0, 0, LAGUARD_INPUT_NEXT_NORMAL);
+}
+
+/*
+ * L2 桥接入口节点。
+ *
+ * 挂在 l2-input-ip4 / l2-input-ip6 弧上，报文带以太网头，
+ * 需要按 vnet_buffer->l2.l2_len 定位 IP 头（由 laguard_inline 处理）。
+ *
+ * 为什么这样不会与 L3 重复检测：
+ *   ethernet-input 在 L2 与 L3 之间互斥选择——目的 MAC 是本机走 L3，
+ *   否则进 BD 走 L2。一个报文只会经过其中一条路径。
+ */
+VLIB_NODE_FN (laguard_l2_ip4_node) (vlib_main_t *vm,
+				    vlib_node_runtime_t *node,
+				    vlib_frame_t *frame)
+{
+  return laguard_inline (vm, node, frame, 1, 1, LAGUARD_INPUT_NEXT_NORMAL);
+}
+
+VLIB_NODE_FN (laguard_l2_ip6_node) (vlib_main_t *vm,
+				    vlib_node_runtime_t *node,
+				    vlib_frame_t *frame)
+{
+  return laguard_inline (vm, node, frame, 0, 1, LAGUARD_INPUT_NEXT_NORMAL);
 }
 
 static char *laguard_error_strings[] = {
@@ -552,3 +604,10 @@ LAGUARD_REGISTER (ip4_local, "ip4-drop", "ip4-local-end-of-arc")
 LAGUARD_REGISTER (ip6, "ip6-drop", "ip6-lookup")
 LAGUARD_REGISTER (ip6_mcast, "ip6-drop", "ip6-mfib-forward-lookup")
 LAGUARD_REGISTER (ip6_local, "ip6-drop", "ip6-local-end-of-arc")
+
+/*
+ * L2 节点放行后回到 L2 输入弧的结束节点，保持原有 L2 处理顺序
+ * （l2-learn / l2-fwd 在结束节点之后执行）。
+ */
+LAGUARD_REGISTER (l2_ip4, "error-drop", "l2-input-feat-arc-end")
+LAGUARD_REGISTER (l2_ip6, "error-drop", "l2-input-feat-arc-end")

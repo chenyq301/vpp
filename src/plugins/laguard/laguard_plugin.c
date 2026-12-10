@@ -31,6 +31,8 @@ extern vlib_node_registration_t laguard_ip4_local_node;
 extern vlib_node_registration_t laguard_ip6_node;
 extern vlib_node_registration_t laguard_ip6_mcast_node;
 extern vlib_node_registration_t laguard_ip6_local_node;
+extern vlib_node_registration_t laguard_l2_ip4_node;
+extern vlib_node_registration_t laguard_l2_ip6_node;
 
 extern void laguard_subnet_callbacks_register (void);
 extern void laguard_attack_names_init (void);
@@ -78,6 +80,30 @@ VNET_FEATURE_INIT (laguard_ip6_local_feature, static) = {
   .arc_name = "ip6-local",
   .node_name = "laguard-ip6-local",
   .runs_before = VNET_FEATURES ("ip6-local-end-of-arc"),
+};
+
+/*
+ * L2 桥接检测（方案 05）。
+ *
+ * VPP 26.10 的 L2 侧没有单一的 "l2-input" 弧，只有按 ethertype 分流的：
+ *   l2-input-ip4 / l2-input-ip6 / l2-input-nonip
+ * 它们的起始节点是 l2-input-feat-arc，结束节点是 l2-input-feat-arc-end。
+ *
+ * 注意两点（实测）：
+ *   1) 该弧里报文仍带以太网头，长度在 vnet_buffer->l2.l2_len；
+ *   2) 只做 vnet_feature_enable_disable() 不够，还必须打开接口的
+ *      L2INPUT_FEAT_INPUT_FEAT_ARC 位，否则 l2-input 不会进入子弧。
+ */
+VNET_FEATURE_INIT (laguard_l2_ip4_feature, static) = {
+  .arc_name = "l2-input-ip4",
+  .node_name = "laguard-l2_ip4",
+  .runs_before = VNET_FEATURES ("l2-input-feat-arc-end"),
+};
+
+VNET_FEATURE_INIT (laguard_l2_ip6_feature, static) = {
+  .arc_name = "l2-input-ip6",
+  .node_name = "laguard-l2_ip6",
+  .runs_before = VNET_FEATURES ("l2-input-feat-arc-end"),
 };
 
 /* ---------------- 过期进程 ---------------- */
@@ -347,6 +373,8 @@ laguard_init (vlib_main_t *vm)
   lm->node_index[3] = laguard_ip6_node.index;
   lm->node_index[4] = laguard_ip6_mcast_node.index;
   lm->node_index[5] = laguard_ip6_local_node.index;
+  lm->node_index[LAGUARD_ARC_L2_IP4] = laguard_l2_ip4_node.index;
+  lm->node_index[LAGUARD_ARC_L2_IP6] = laguard_l2_ip6_node.index;
 
   lm->expire_node_index = laguard_expire_process_node.index;
   lm->alert_node_index = laguard_alert_process_node.index;

@@ -16,28 +16,33 @@
 #include <vnet/vnet.h>
 #include <vnet/ip/ip.h>
 #include <vnet/feature/feature.h>
+#include <vnet/l2/l2_input.h>
 #include <vnet/interface.h>
 #include <laguard/laguard.h>
 
 laguard_main_t laguard_main;
 
-/* 特征弧名（顺序与 laguard_main.node_index[] 一致） */
-static const char *laguard_arcs[6] = {
+/* 特征弧名（顺序与 laguard_main.node_index[] / LAGUARD_ARC_* 一致） */
+static const char *laguard_arcs[LAGUARD_ARC_MAX] = {
   "ip4-unicast",
   "ip4-multicast",
   "ip4-local",
   "ip6-unicast",
   "ip6-multicast",
   "ip6-local",
+  "l2-input-ip4",
+  "l2-input-ip6",
 };
 
-static const char *laguard_nodes[6] = {
+static const char *laguard_nodes[LAGUARD_ARC_MAX] = {
   "laguard-ip4",
   "laguard-ip4-mcast",
   "laguard-ip4-local",
   "laguard-ip6",
   "laguard-ip6-mcast",
   "laguard-ip6-local",
+  "laguard-l2_ip4",
+  "laguard-l2_ip6",
 };
 
 /* ---------------- 快照 ---------------- */
@@ -113,37 +118,98 @@ laguard_snapshot_publish (laguard_main_t *lm, laguard_snapshot_t *s)
  *
  * 注意（C8）：去使能时只移除 arc，不清组表、不清计数。
  */
+/*
+ * 接口是否处于 L2 桥接模式。
+ *
+ * 判据（实测）：l2_input 每接口配置的 bd_index。
+ *   未桥接：bd_index = 0
+ *   已桥接：bd_index 为该 BD 的内部索引（非 0）
+ *
+ * 注意：
+ *   - VPP 26.10 没有公开的 vnet_sw_interface_is_l2()；
+ *   - L2_INPUT_FLAG_BRIDGE 在退出 BD 后可能仍有残留，不如 bd_index 可靠。
+ */
+static int
+laguard_if_is_l2 (u32 sw_if_index)
+{
+  l2_input_config_t *cfg = l2input_intf_config (sw_if_index);
+
+  if (!cfg)
+    return 0;
+  return cfg->bd_index != 0;
+}
+
+/*
+ * 按接口模式挂载/摘除检测节点。
+ *
+ * 规则：
+ *   - 未配置 laguard（bitmap == 0）：全部摘除，零开销；
+ *   - L2 接口：只挂 l2-input-ip4 / l2-input-ip6；
+ *   - L3 接口：挂 ip4/ip6 的 unicast/multicast/local 共 6 条。
+ *
+ * 状态编码进 if_bitmap：
+ *   0 = 未挂载，1 = 已挂 L2 弧，2 = 已挂 L3 弧。
+ * 接口在 switchport 与路由口之间切换时会因状态变化而重新挂载。
+ *
+ * L2 接口额外必须打开 L2INPUT_FEAT_INPUT_FEAT_ARC 位，
+ * 否则 l2-input 节点不会把报文送进 l2-input-ip4/ip6 子弧。
+ */
 void
 laguard_arc_sync (laguard_main_t *lm, u32 sw_if_index)
 {
   laguard_snapshot_t *s = __atomic_load_n (&lm->cur, __ATOMIC_ACQUIRE);
   u32 bitmap;
-  u32 was_on;
-  int want_on, i;
+  u32 was_state, want_state;
+  int want_on, is_l2, i;
 
   if (sw_if_index >= vec_len (s->ifcfg))
     return;
 
   bitmap = s->ifcfg[sw_if_index].enabled_bitmap;
   want_on = (bitmap != 0);
+  is_l2 = laguard_if_is_l2 (sw_if_index);
+  want_state = want_on ? (is_l2 ? 1 : 2) : 0;
 
-  was_on = (vec_len (lm->if_bitmap) > sw_if_index &&
-	    lm->if_bitmap[sw_if_index] != 0);
+  was_state = (vec_len (lm->if_bitmap) > sw_if_index
+	       ? lm->if_bitmap[sw_if_index]
+	       : 0);
 
-  /* 状态未变化：不做任何事（避免重复 enable 导致节点在弧里出现两次） */
-  if (want_on == (int) was_on)
+  /* 状态未变化：不重复 enable（否则节点会在弧里出现两次） */
+  if (want_state == was_state)
     return;
 
-  for (i = 0; i < 6; i++)
+  /* 先全部摘除，再按当前模式挂载，避免模式切换后残留 */
+  for (i = 0; i < LAGUARD_ARC_MAX; i++)
     {
       if (lm->node_index[i] == ~0)
 	continue;
       vnet_feature_enable_disable (laguard_arcs[i], laguard_nodes[i],
-				   sw_if_index, want_on, 0, 0);
+				   sw_if_index, 0, 0, 0);
     }
 
+  for (i = 0; i < LAGUARD_ARC_MAX; i++)
+    {
+      int enable_for_if;
+
+      if (lm->node_index[i] == ~0)
+	continue;
+
+      if (i == LAGUARD_ARC_L2_IP4 || i == LAGUARD_ARC_L2_IP6)
+	enable_for_if = want_on && is_l2;
+      else
+	enable_for_if = want_on && !is_l2;
+
+      vnet_feature_enable_disable (laguard_arcs[i], laguard_nodes[i],
+				   sw_if_index, enable_for_if, 0, 0);
+    }
+
+  /* L2 接口：打开/关闭 L2 输入特征弧位 */
+  if (is_l2)
+    l2input_intf_bitmap_enable (sw_if_index, L2INPUT_FEAT_INPUT_FEAT_ARC,
+				want_on ? 1 : 0);
+
   vec_validate (lm->if_bitmap, sw_if_index);
-  lm->if_bitmap[sw_if_index] = want_on ? 1 : 0;
+  lm->if_bitmap[sw_if_index] = want_state;
 }
 
 /* ---------------- 配置修改 ---------------- */

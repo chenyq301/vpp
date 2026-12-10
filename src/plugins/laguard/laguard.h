@@ -245,8 +245,18 @@ typedef struct
 
   u16 msg_id_base;
 
-  /* 节点索引（用于 enable/disable 与错误计数） */
-  u32 node_index[6];
+  /*
+   * 节点索引（用于 enable/disable 与错误计数）。
+   *
+   * 顺序：
+   *   [0..5] 原有的 6 个 L3 弧节点（ip4/ip6 的 unicast/multicast/local）
+   *   [6]    laguard-l2_ip4  ← 新增，挂在 l2-input-ip4 弧（L2 桥接 IPv4）
+   *   [7]    laguard-l2_ip6  ← 新增，挂在 l2-input-ip6 弧（L2 桥接 IPv6）
+   *
+   * L2 弧与 L3 弧互斥：ethernet-input 决定报文走 L2 还是 L3，
+   * 因此同一报文只会经过其中一组，天然不会重复检测。
+   */
+  u32 node_index[8];
 
   u32 expire_node_index;
   u32 alert_node_index;
@@ -274,6 +284,20 @@ typedef struct
 } laguard_main_t;
 
 extern laguard_main_t laguard_main;
+
+/* 弧索引（与 laguard_plugin.c 的注册顺序、laguard_cfg.c 的弧表一致）。 */
+enum
+{
+  LAGUARD_ARC_IP4_UCAST = 0,
+  LAGUARD_ARC_IP4_MCAST,
+  LAGUARD_ARC_IP4_LOCAL,
+  LAGUARD_ARC_IP6_UCAST,
+  LAGUARD_ARC_IP6_MCAST,
+  LAGUARD_ARC_IP6_LOCAL,
+  LAGUARD_ARC_L2_IP4,		/* 新增：L2 桥接 IPv4 */
+  LAGUARD_ARC_L2_IP6,		/* 新增：L2 桥接 IPv6 */
+  LAGUARD_ARC_MAX,
+};
 
 /* 数据面包上下文：只在一个包的处理过程中有效 */
 typedef struct
