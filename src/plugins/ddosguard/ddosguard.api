@@ -1,0 +1,298 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* ddosguard.api - 抗 DoS/DDoS 插件 binary API */
+/* */
+/* 约定： */
+/*   - 地址一律 u8[16]（v4 用前 4 字节）； */
+/*   - 事件无 context、带 client_index； */
+/*   - 所有 define 必须 autoreply 或出现在 service 中； */
+/*   - 检测点枚举只追加。 */
+option version = "1.0.0";
+
+enum ddosguard_attack : u8
+{
+  VL_API_DDOSGUARD_ATTACK_SYN_FLOOD_DST = 0,
+  VL_API_DDOSGUARD_ATTACK_UDP_FLOOD_DST = 1,
+  VL_API_DDOSGUARD_ATTACK_ICMP_FLOOD_DST = 2,
+  VL_API_DDOSGUARD_ATTACK_TCP_FLAGS_FLOOD_DST = 3,
+  VL_API_DDOSGUARD_ATTACK_AMPLIFY_RESP_FLOOD = 4,
+  VL_API_DDOSGUARD_ATTACK_SRC_FLOOD = 5,
+  VL_API_DDOSGUARD_ATTACK_CONN_RATE_SRC = 6,
+  VL_API_DDOSGUARD_ATTACK_UDP_PORT_FLOOD_DST = 7,
+  VL_API_DDOSGUARD_ATTACK_MIXED_FLOOD_DST = 8,
+  VL_API_DDOSGUARD_ATTACK_FRAG_FLOOD_DST = 9,
+  VL_API_DDOSGUARD_ATTACK_IP_PROTO_FLOOD_DST = 10,
+  VL_API_DDOSGUARD_ATTACK_NONE = 11,
+};
+
+enum ddosguard_action : u8
+{
+  VL_API_DDOSGUARD_ACTION_NONE = 0x00,
+  VL_API_DDOSGUARD_ACTION_ALERT = 0x01,
+  VL_API_DDOSGUARD_ACTION_DROP = 0x02,
+  VL_API_DDOSGUARD_ACTION_BLOCK = 0x04,
+  VL_API_DDOSGUARD_ACTION_LIMIT = 0x08,
+  VL_API_DDOSGUARD_ACTION_COPY_TO_CPU = 0x10,
+};
+
+enum ddosguard_kind : u8
+{
+  VL_API_DDOSGUARD_KIND_WHITELIST_SRC = 0,
+  VL_API_DDOSGUARD_KIND_PROTECTED_SRC = 1,
+  VL_API_DDOSGUARD_KIND_EXCLUDE_DST = 2,
+  VL_API_DDOSGUARD_KIND_SERVICE_SRC = 3,
+};
+
+/* ---------------- 接口使能与封禁权限 ---------------- */
+autoreply define ddosguard_if_set
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8  enabled;
+  u8  block_allowed;
+  u8  _pad[2];
+};
+
+define ddosguard_if_get
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+};
+define ddosguard_if_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 sw_if_index;
+  u8  enabled;
+  u8  block_allowed;
+  u8  _pad[2];
+};
+service { rpc ddosguard_if_get returns ddosguard_if_get_reply; };
+
+/* ---------------- 检测点配置 ---------------- */
+autoreply define ddosguard_attack_set
+{
+  u32 client_index;
+  u32 context;
+  u8  attack;
+  u8  enabled;
+  u8  actions;
+  u8  _pad;
+  u32 threshold_pps;
+  u32 window_ms;
+  u32 block_time_s;
+};
+
+define ddosguard_attack_get
+{
+  u32 client_index;
+  u32 context;
+  u8  attack;
+  u8  _pad[3];
+};
+define ddosguard_attack_get_reply
+{
+  u32 context;
+  i32 retval;
+  u8  attack;
+  u8  enabled;
+  u8  actions;
+  u8  _pad;
+  u32 threshold_pps;
+  u32 window_ms;
+  u32 block_time_s;
+};
+service { rpc ddosguard_attack_get returns ddosguard_attack_get_reply; };
+
+define ddosguard_attack_dump
+{
+  u32 client_index;
+  u32 context;
+};
+define ddosguard_attack_details
+{
+  u32 context;
+  u8  attack;
+  u8  enabled;
+  u8  actions;
+  u8  _pad;
+  u32 threshold_pps;
+  u32 window_ms;
+  u32 block_time_s;
+};
+
+/* ---------------- victim ---------------- */
+autoreply define ddosguard_victim_add_del
+{
+  u32 client_index;
+  u32 context;
+  u8  is_add;
+  u8  af;
+  u8  plen;
+  u8  _pad;
+  u32 fib_index;
+  u8  addr[16];
+};
+
+define ddosguard_victim_dump
+{
+  u32 client_index;
+  u32 context;
+};
+define ddosguard_victim_details
+{
+  u32 context;
+  u8  af;
+  u8  plen;
+  u8  _pad[2];
+  u32 fib_index;
+  u8  addr[16];
+};
+
+/* ---------------- 前缀类（白名单/保护/排除/服务源） ---------------- */
+autoreply define ddosguard_prefix_add_del
+{
+  u32 client_index;
+  u32 context;
+  u8  is_add;
+  u8  kind;
+  u8  af;
+  u8  plen;
+  u32 fib_index;
+  u8  addr[16];
+};
+
+define ddosguard_prefix_dump
+{
+  u32 client_index;
+  u32 context;
+  u8  kind;
+  u8  _pad[3];
+};
+define ddosguard_prefix_details
+{
+  u32 context;
+  u8  kind;
+  u8  af;
+  u8  plen;
+  u8  _pad;
+  u32 fib_index;
+  u8  addr[16];
+};
+
+/* ---------------- 人工封禁 ---------------- */
+autoreply define ddosguard_block_add_del
+{
+  u32 client_index;
+  u32 context;
+  u8  is_add;
+  u8  af;
+  u8  plen;
+  u8  manual;
+  u32 fib_index;
+  u32 timeout_s;
+  u8  addr[16];
+};
+
+define ddosguard_block_dump
+{
+  u32 client_index;
+  u32 context;
+};
+define ddosguard_block_details
+{
+  u32 context;
+  u8  af;
+  u8  plen;
+  u8  manual;
+  u8  _pad;
+  u32 fib_index;
+  u32 attack_id;
+  u32 expire_s;
+  u64 blocked;
+  u8  addr[16];
+};
+
+/* ---------------- 全局参数 ---------------- */
+autoreply define ddosguard_global_set
+{
+  u32 client_index;
+  u32 context;
+  u8  enforce;
+  u8  _pad[3];
+  u32 alert_rate_per_s;
+  u32 max_blocks;
+  u32 limit_pps_src;
+  u32 limit_pps_victim;
+  u32 rule_ttl_s;
+  u32 copy_pps;
+};
+
+define ddosguard_global_get
+{
+  u32 client_index;
+  u32 context;
+};
+define ddosguard_global_get_reply
+{
+  u32 context;
+  i32 retval;
+  u8  enforce;
+  u8  _pad[3];
+  u32 alert_rate_per_s;
+  u32 max_blocks;
+  u32 limit_pps_src;
+  u32 limit_pps_victim;
+  u32 rule_ttl_s;
+  u32 copy_pps;
+};
+service { rpc ddosguard_global_get returns ddosguard_global_get_reply; };
+
+/* ---------------- 统计 ---------------- */
+define ddosguard_stats_dump
+{
+  u32 client_index;
+  u32 context;
+};
+define ddosguard_stats_details
+{
+  u32 context;
+  u8  attack;
+  u8  _pad[3];
+  u64 hits;
+  u64 dropped;
+  u64 limited;
+  u64 blocked;
+  u64 alerted;
+  u64 alert_dropped;
+};
+
+/* ---------------- 告警 ---------------- */
+autoreply define ddosguard_want_alert
+{
+  u32 client_index;
+  u32 context;
+  u8  enable;
+  u8  _pad[3];
+};
+
+service {
+  rpc ddosguard_want_alert returns ddosguard_want_alert_reply
+    events ddosguard_alert;
+};
+
+define ddosguard_alert
+{
+  u32 client_index;
+  u32 sw_if_index;
+  u8  attack;
+  u8  actions;
+  u8  proto;
+  u8  _pad;
+  u32 fib_index;
+  u8  victim[16];
+  u8  src[16];
+  u32 rate_pps;
+  u64 ts_ms;
+};
