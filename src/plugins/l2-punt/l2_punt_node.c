@@ -1,0 +1,240 @@
+/*
+ * Copyright (c) 2026
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * l2_punt_node.c - L2 控制报文上送的数据面节点
+ *
+ * 挂载点：l2-input-nonip 弧（L2 模式下的非 IP 帧）。
+ *
+ * 设计约束（关键，VPP feature 机制决定）：
+ *   本节点是 feature 节点，next 索引必须由 vnet_feature_next() 给出，
+ *   因此它**不能有本地 next**（否则与弧注入的索引冲突，节点初始化时崩）。
+ *   参考 plugins/acl/dataplane_node_nonip.c：它的 next_nodes 只有
+ *   error-drop 一项，数据面只调 vnet_feature_next()。
+ *
+ * 所以处理逻辑拆成两段：
+ *   1) 本节点：判定分类与动作；
+ *        - COPY     -> 复制一份，送 l2-punt-tx（副本），原帧回弧
+ *        - REDIRECT -> 原帧送 l2-punt-tx
+ *        - DROP     -> 置错误，交 error-drop 由弧尾处理
+ *        - FWD      -> 回弧
+ *      送 TX 的报文用 vlib_set_next_frame_buffer 直接入 TX 节点的下一帧，
+ *      不走本节点的 next 表。
+ */
+
+#include <vnet/vnet.h>
+#include <vnet/feature/feature.h>
+#include <vnet/ethernet/ethernet.h>
+#include <vnet/format_fns.h>
+
+#include <l2-punt/l2_punt.h>
+
+typedef enum
+{
+  L2_PUNT_NEXT_DROP,
+  L2_PUNT_N_NEXT,
+} l2_punt_next_t;
+
+typedef enum
+{
+#define _(sym, str) L2_PUNT_ERROR_##sym,
+  foreach_l2_punt_error
+#undef _
+    L2_PUNT_N_ERROR,
+} l2_punt_error_t;
+
+static char *l2_punt_error_strings[] = {
+#define _(sym, str) str,
+  foreach_l2_punt_error
+#undef _
+};
+
+typedef struct
+{
+  u32 sw_if_index;
+  u8 cls;
+  u8 action;
+  u16 ethertype;
+  u32 next_index;
+} l2_punt_trace_t;
+
+static u8 *
+format_l2_punt_trace (u8 * s, va_list * args)
+{
+  CLIB_UNUSED (vlib_main_t * vm) = va_arg (*args, vlib_main_t *);
+  CLIB_UNUSED (vlib_node_t * node) = va_arg (*args, vlib_node_t *);
+  l2_punt_trace_t *t = va_arg (*args, l2_punt_trace_t *);
+
+  s = format (s, "l2-punt: sw_if_index %d cls %d action %d ethertype 0x%04x next %d",
+	      t->sw_if_index, t->cls, t->action, t->ethertype, t->next_index);
+  return s;
+}
+
+/*
+ * 从报文里取出 ethertype / LLC DSAP。
+ *
+ * 802.3 帧（长度字段 < 0x600）返回 LLC DSAP。
+ */
+static inline u16
+l2_punt_parse_ethertype (ethernet_header_t * h0)
+{
+  u16 type_or_len = clib_net_to_host_u16 (h0->type);
+
+  if (type_or_len < 0x600)
+    {
+      u8 *llc = (u8 *) h0 + sizeof (ethernet_header_t);
+
+      return llc[0];
+    }
+  return type_or_len;
+}
+
+/*
+ * 主节点。
+ */
+VLIB_NODE_FN (l2_punt_input_node)
+(vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * frame)
+{
+  u32 n_left_from, *from;
+  u32 n_processed = 0;
+  /* TX 节点的 next index（init 时已注册并缓存）。 */
+  u32 tx_next_index = l2_punt_main.tx_next_index;
+
+  from = vlib_frame_vector_args (frame);
+  n_left_from = frame->n_vectors;
+
+  while (n_left_from > 0)
+    {
+      u32 bi0 = from[0];
+      vlib_buffer_t *b0 = vlib_get_buffer (vm, bi0);
+      u32 sw_if_index0 = vnet_buffer (b0)->sw_if_index[VLIB_RX];
+      ethernet_header_t *h0 = vlib_buffer_get_current (b0);
+      u16 ethertype = l2_punt_parse_ethertype (h0);
+      u32 next0 = 0;
+      int cls;
+      u8 action = L2_PUNT_API_ACTION_FWD;
+
+      cls = l2_punt_classify (h0->dst_address, ethertype, 0);
+      if (cls >= 0)
+	action = l2_punt_action_get (sw_if_index0, (u8) cls);
+
+      switch (action)
+	{
+	case L2_PUNT_API_ACTION_COPY:
+	  {
+	    /*
+	     * 复制一份送 TX；原帧继续回弧。
+	     *
+	     * 副本要保留 vnet_buffer 上下文（sw_if_index[VLIB_RX]），
+	     * vlib_buffer_copy 会复制 opaque 区，正好满足。
+	     */
+	    vlib_buffer_t *cb = vlib_buffer_copy (vm, b0);
+
+	    if (cb)
+	      {
+		u32 cbi = vlib_get_buffer_index (vm, cb);
+
+		vlib_set_next_frame_buffer (vm, node, tx_next_index, cbi);
+	      }
+	    break;
+	  }
+	case L2_PUNT_API_ACTION_REDIRECT:
+	  /* 原帧直接送 TX（不复制），本节点不再转发它。 */
+	  vlib_set_next_frame_buffer (vm, node, tx_next_index, bi0);
+	  /* 已交给 TX 节点，不再回弧，跳过下面的入下一帧。 */
+	  from += 1;
+	  n_left_from -= 1;
+	  n_processed++;
+	  continue;
+	case L2_PUNT_API_ACTION_DROP:
+	  b0->error = node->errors[L2_PUNT_ERROR_NO_CLIENT];
+	  break;
+	case L2_PUNT_API_ACTION_FWD:
+	default:
+	  break;
+	}
+
+      /* 回弧：由 l2-input-feat-arc-end 继续正常 L2 转发。 */
+      vnet_feature_next (&next0, b0);
+
+      if (PREDICT_FALSE ((node->flags & VLIB_NODE_FLAG_TRACE)
+			 && (b0->flags & VLIB_BUFFER_IS_TRACED)))
+	{
+	  l2_punt_trace_t *t = vlib_add_trace (vm, node, b0, sizeof (*t));
+
+	  t->sw_if_index = sw_if_index0;
+	  t->cls = cls < 0 ? 0xff : (u8) cls;
+	  t->action = action;
+	  t->ethertype = ethertype;
+	  t->next_index = next0;
+	}
+
+      /* 把原帧送回弧的下一个节点。 */
+      vlib_set_next_frame_buffer (vm, node, next0, bi0);
+
+      from += 1;
+      n_left_from -= 1;
+      n_processed++;
+    }
+
+  return n_processed;
+}
+
+VLIB_REGISTER_NODE (l2_punt_input_node) = {
+  .name = "l2-punt-input",
+  .vector_size = sizeof (u32),
+  .type = VLIB_NODE_TYPE_INTERNAL,
+  .n_errors = L2_PUNT_N_ERROR,
+  .error_strings = l2_punt_error_strings,
+  .format_trace = format_l2_punt_trace,
+  /*
+   * feature 节点：只有 DROP 一个本地 next（与 ACL 的写法一致）。
+   * 回弧索引由 vnet_feature_next 给出，不需要在这里声明。
+   */
+  .n_next_nodes = L2_PUNT_N_NEXT,
+  .next_nodes =
+  {
+    [L2_PUNT_NEXT_DROP] = "error-drop",
+  },
+};
+
+/*
+ * 挂到 l2-input-nonip 弧。
+ */
+/*
+ * 初始化：把 "l2-punt-tx" 加入本节点的 next 向量，并缓存索引。
+ *
+ * 为什么在 init 里做：feature 节点不能预先把 TX 写进 next_nodes
+ * （那会与弧注入的回弧索引冲突），只能用 vlib_node_add_named_next
+ * 在运行期追加。
+ */
+static clib_error_t *
+l2_punt_node_init (vlib_main_t * vm)
+{
+  l2_punt_main_t *pm = &l2_punt_main;
+  vlib_node_t *n = vlib_get_node_by_name (vm, (u8 *) "l2-punt-input");
+
+  if (!n)
+    return clib_error_return (0, "l2-punt-input node not found");
+
+  pm->tx_node_index = vlib_node_add_named_next (vm, n->index, "l2-punt-tx");
+  pm->tx_next_index = pm->tx_node_index;
+
+  return 0;
+}
+
+VLIB_INIT_FUNCTION (l2_punt_node_init);
+
+VNET_FEATURE_INIT (l2_punt_nonip, static) = {
+  .arc_name = "l2-input-nonip",
+  .node_name = "l2-punt-input",
+  .runs_before = VNET_FEATURES ("l2-input-feat-arc-end"),
+};
+
+/*
+ * fd.io coding-style-patch-verification: ON
+ *
+ * Local Variables:
+ * eval: (c-set-style "gnu")
+ * End:
+ */

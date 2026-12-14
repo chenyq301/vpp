@@ -1,0 +1,189 @@
+/*
+ * Copyright (c) 2026
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * l2-punt.api - L2 控制报文上送的配置 API
+ *
+ * 作用：让客户端（vpp-sdk）配置"哪些 L2 控制报文要上送 CPU、用什么动作"，
+ *       并注册一个 Unix datagram socket 接收上送报文。
+ *
+ * 上行通道：插件把报文投递到客户端自己创建的 socket 路径（VPP 是 server）。
+ * 下行通道：复用 core punt 的 PUNT_L2。
+ */
+
+option version = "1.0.0";
+
+import "vnet/interface_types.api";
+import "vnet/ethernet/ethernet_types.api";
+
+/** \brief L2 控制报文处理动作
+    @param FWD      - 直通，不上送
+    @param DROP     - 丢弃，不上送
+    @param COPY     - 复制一份送 CPU，原帧继续转发
+    @param REDIRECT - 只送 CPU，原帧不再转发
+*/
+enum l2_punt_action : u8
+{
+  L2_PUNT_API_ACTION_FWD = 0,
+  L2_PUNT_API_ACTION_DROP = 1,
+  L2_PUNT_API_ACTION_COPY = 2,
+  L2_PUNT_API_ACTION_REDIRECT = 3,
+};
+
+/** \brief 内置报文分类
+    @param BPDU  - STP/RSTP/MSTP（802.3 + LLC DSAP 0x42）
+    @param LACP  - 链路聚合控制协议（0x8809）
+    @param EAPOL - 802.1X 认证（0x888E）
+    @param LLDP  - 链路层发现协议（0x88CC）
+    @param PTP   - 精确时间协议（0x88F7）
+    @param ARP   - 地址解析（0x0806，预留，实际走 IP4 弧）
+    @param OTHER - 用户自定义（通过 l2_punt_class_dst_add_del 配置）
+*/
+enum l2_punt_class : u8
+{
+  L2_PUNT_API_CLASS_BPDU = 0,
+  L2_PUNT_API_CLASS_LACP = 1,
+  L2_PUNT_API_CLASS_EAPOL = 2,
+  L2_PUNT_API_CLASS_LLDP = 3,
+  L2_PUNT_API_CLASS_PTP = 4,
+  L2_PUNT_API_CLASS_ARP = 5,
+  L2_PUNT_API_CLASS_OTHER = 6,
+};
+
+/** \brief 配置接口上某类报文的动作
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param sw_if_index - 接口索引；0xffffffff 表示所有接口的默认策略
+    @param cls - 报文分类
+    @param action - 动作
+    @param enable - true 应用该动作；false 清除（回到 FWD）
+*/
+autoreply define l2_punt_itf_class_set
+{
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+  vl_api_l2_punt_class_t cls;
+  vl_api_l2_punt_action_t action;
+  bool enable;
+};
+
+/** \brief 添加/删除某分类的自定义匹配规则（目标 MAC + ethertype）
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param is_add - 1 = 添加，0 = 删除
+    @param cls - 报文分类（目前仅 OTHER 有意义）
+    @param dst_mac - 目标 MAC
+    @param mac_mask_valid - true 时用 mac_mask 做掩码匹配
+    @param mac_mask - MAC 掩码
+    @param ethertype - 匹配的 ethertype；0xFFFF 表示任意
+    @param vlan - 匹配的 VLAN；0xFFFF 表示任意
+*/
+autoreply define l2_punt_class_dst_add_del
+{
+  u32 client_index;
+  u32 context;
+  bool is_add;
+  vl_api_l2_punt_class_t cls;
+  vl_api_mac_address_t dst_mac;
+  bool mac_mask_valid;
+  vl_api_mac_address_t mac_mask;
+  u16 ethertype;
+  u16 vlan;
+};
+
+/** \brief 客户端注册收包 socket
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param header_version - 报文描述符版本，目前 1
+    @param pathname - 客户端自己 bind 的 Unix socket 路径
+
+    说明：VPP 是 server，会向该路径 sendto。同一时刻只允许一个客户端注册
+    （独占语义），重复注册不同的 client 返回错误。
+*/
+define l2_punt_socket_register
+{
+  u32 client_index;
+  u32 context;
+  u32 header_version;
+  string pathname[108];
+};
+
+/** \brief 客户端注册应答
+    @param context - sender context
+    @param retval - 0 成功
+    @param pathname - 服务端路径（插件自己的 socket，便于诊断）
+*/
+define l2_punt_socket_register_reply
+{
+  u32 context;
+  i32 retval;
+  string pathname[108];
+};
+
+/** \brief 客户端注销收包 socket */
+autoreply define l2_punt_socket_deregister
+{
+  u32 client_index;
+  u32 context;
+};
+
+/** \brief 查询接口上的分类配置
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param sw_if_index - 接口索引；0xffffffff 表示全局默认策略
+*/
+define l2_punt_itf_class_dump
+{
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+};
+
+/** \brief 分类配置详情
+    @param context - sender context
+    @param sw_if_index - 接口索引
+    @param cls - 报文分类
+    @param action - 当前动作
+    @param rx_packets - 该类收包数
+    @param rx_bytes - 该类收包字节
+    @param copy_packets - 复制上送次数
+    @param drop_packets - 丢弃次数
+    @param redirect_packets - 重定向上送次数
+*/
+define l2_punt_itf_class_details
+{
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+  vl_api_l2_punt_class_t cls;
+  vl_api_l2_punt_action_t action;
+  u64 rx_packets;
+  u64 rx_bytes;
+  u64 copy_packets;
+  u64 drop_packets;
+  u64 redirect_packets;
+};
+
+/** \brief 查询某分类的自定义匹配规则
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param cls - 报文分类
+*/
+define l2_punt_class_dst_dump
+{
+  u32 client_index;
+  u32 context;
+  vl_api_l2_punt_class_t cls;
+};
+
+/** \brief 自定义匹配规则详情 */
+define l2_punt_class_dst_details
+{
+  u32 context;
+  vl_api_l2_punt_class_t cls;
+  vl_api_mac_address_t dst_mac;
+  vl_api_mac_address_t mac_mask;
+  bool mac_mask_valid;
+  u16 ethertype;
+  u16 vlan;
+};
