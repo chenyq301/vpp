@@ -10,6 +10,7 @@
 #include <vnet/api_errno.h>
 #include <vlibmemory/api.h>
 #include <vnet/format_fns.h>
+#include <vnet/interface.h>
 
 #include <l2-punt/l2_punt.h>
 #include <l2-punt/l2_punt.api_enum.h>
@@ -45,6 +46,31 @@ vl_api_l2_punt_itf_class_set_t_handler (vl_api_l2_punt_itf_class_set_t * mp)
 	l2_punt_global_class_set (mp->cls, mp->action, mp->enable);
       else
 	l2_punt_itf_class_set (sw_if_index, mp->cls, mp->action, mp->enable);
+
+      /*
+       * 配置变更后必须刷新 feature：
+       *   l2-input-nonip 弧是**按接口启用**的，只在 CLI 里刷新是不够的——
+       *   正式配置走 binary API，若这里不刷新，报文根本进不了本节点
+       *   （表现为"配置成功但收不到报文"）。
+       */
+      {
+	vnet_main_t *vnm = vnet_get_main ();
+	u32 sw;
+
+	if (sw_if_index != (u32) ~ 0)
+	  {
+	    if (vnet_sw_interface_is_api_valid (vnm, sw_if_index))
+	      l2_punt_update_itf_features (sw_if_index);
+	  }
+	else
+	  {
+	    for (sw = 0; sw < vec_len (vnm->interface_main.sw_interfaces);
+		 sw++)
+	      if (!pool_is_free_index (vnm->interface_main.sw_interfaces,
+				       sw))
+		l2_punt_update_itf_features (sw);
+	  }
+      }
     }
 
   REPLY_MACRO (VL_API_L2_PUNT_ITF_CLASS_SET_REPLY);
