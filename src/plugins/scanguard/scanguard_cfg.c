@@ -25,7 +25,8 @@ void
 sg_resolve_sgcore (void)
 {
   scanguard_main_t *sm = &scanguard_main;
-  void *f[5];
+  void *f[7];
+  u64 t;
 
   if (__atomic_load_n (&sm->sgcore_ok, __ATOMIC_ACQUIRE))
     return;
@@ -34,13 +35,26 @@ sg_resolve_sgcore (void)
   f[2] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_auto_block_on");
   f[3] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_verdict_hit");
   f[4] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_verdict_clear");
-  if (!f[0] || !f[1] || !f[2] || !f[3] || !f[4])
-    return;
+  f[5] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_auto_mitigation_on");
+  f[6] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_verdict_usage");
+  if (!f[0] || !f[1] || !f[2] || !f[3] || !f[4] || !f[5] || !f[6])
+    {
+      /* P-3：记录降级起始时刻（仅第一次），0 保留为"未降级" */
+      if (!sm->degraded_since_ms)
+	{
+	  t = (u64) (vlib_time_now (vlib_get_main ()) * 1000.0);
+	  sm->degraded_since_ms = t ? t : 1;
+	}
+      return;
+    }
   sm->sgc_request_verdict = f[0];
   sm->sgc_request_block = f[1];
   sm->sgc_auto_block_on = f[2];
   sm->sgc_verdict_hit = f[3];
   sm->sgc_verdict_clear = f[4];
+  sm->sgc_auto_mitigation_on = f[5];
+  sm->sgc_verdict_usage = f[6];
+  sm->degraded_since_ms = 0;
   __atomic_store_n (&sm->sgcore_ok, 1, __ATOMIC_RELEASE);
 }
 
@@ -60,26 +74,51 @@ sg_reason_ok (const char *r)
   return 0;
 }
 
-/* 有效动作（降级后）。*block_suspended 为 1 表示 BLOCK 被降级为 DROP（门控拒绝）。 */
+/*
+ * 有效动作（降级后），同时给出挂起原因（P-3）。
+ *   优先级：sgcore 不可用 > 紧急停用（auto_mitigation 关） > auto_block 未许可。
+ *   紧急停用时 DROP、BLOCK 均挂起为 ALERT（Q-1：关闭即停止源级丢弃，含裁决）。
+ */
 u8
-sg_effective_actions (u8 actions, u8 *block_suspended)
+sg_effective_actions_ex (u8 actions, u8 *block_suspended, u8 *reason)
 {
   scanguard_main_t *sm = &scanguard_main;
   u8 a = actions;
 
   *block_suspended = 0;
+  *reason = SG_SUSP_NONE;
   if (!__atomic_load_n (&sm->sgcore_ok, __ATOMIC_ACQUIRE))
     {
       if (a & (SG_ACT_DROP | SG_ACT_BLOCK))
-	a = (a & ~(SG_ACT_DROP | SG_ACT_BLOCK)) | SG_ACT_ALERT;
+	{
+	  a = (a & ~(SG_ACT_DROP | SG_ACT_BLOCK)) | SG_ACT_ALERT;
+	  *block_suspended = 1;
+	  *reason = SG_SUSP_SGCORE_UNAVAILABLE;
+	}
+      return a;
+    }
+  if ((a & (SG_ACT_DROP | SG_ACT_BLOCK)) && !sm->sgc_auto_mitigation_on ())
+    {
+      a = (a & ~(SG_ACT_DROP | SG_ACT_BLOCK)) | SG_ACT_ALERT;
+      *block_suspended = 1;
+      *reason = SG_SUSP_AUTO_MITIGATION_OFF;
       return a;
     }
   if ((a & SG_ACT_BLOCK) && !sm->sgc_auto_block_on ())
     {
       *block_suspended = 1;
+      *reason = SG_SUSP_AUTO_BLOCK_OFF;
       a = (a & ~SG_ACT_BLOCK) | SG_ACT_DROP;
     }
   return a;
+}
+
+u8
+sg_effective_actions (u8 actions, u8 *block_suspended)
+{
+  u8 reason;
+
+  return sg_effective_actions_ex (actions, block_suspended, &reason);
 }
 
 static void

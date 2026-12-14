@@ -176,6 +176,9 @@ scanguard_inline (vlib_main_t *vm, vlib_node_runtime_t *node,
 		      if (!sg_classify (ip0, cls, &gdst, &elem))
 			continue;
 		      m = sg_detect (t, ifx, cls, c, src0, gdst, elem, now, &tr);
+		      if (tr)
+			__atomic_store_n (&scanguard_main.last_trig_ms[ifx][cls],
+					  (u64) (now * 1000.0), __ATOMIC_RELAXED);
 		      if (!m)
 			{
 			  /* 本 worker 未触发：查全局触发表（跨 worker 聚合结果，scanguard/01 §4.3） */

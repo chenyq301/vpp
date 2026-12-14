@@ -111,6 +111,8 @@ typedef struct
   u16 dport;
   u32 count;
   f64 ts;
+  u32 cap;	/* VERDICT_* 有效 */
+  u32 hyst;	/* VERDICT_* 有效 */
 } sg_alert_t;
 
 /* DISTINCT 事件：worker 发现新元素（分组内首次出现）时上报给聚合器。 */
@@ -181,6 +183,8 @@ typedef struct
   int (*sgc_request_block) (u32 sw_if_index, u32 src, u32 block_min);
   int (*sgc_auto_block_on) (void);
   int (*sgc_verdict_hit) (u32 sw_if_index, u8 attack, u32 src, u32 dst);
+  int (*sgc_auto_mitigation_on) (void);
+  void (*sgc_verdict_usage) (u32 *live, u32 *cap, u8 *full, u32 *hyst);
   int (*sgc_verdict_clear) (u8 all, u32 sw_if_index, u8 attack, u32 src,
 			    const char *reason);
 
@@ -192,6 +196,11 @@ typedef struct
 
   sg_thread_t th[SG_MAX_THREADS + 1];	/* 最后一个为聚合器 */
   sg_gslot_t gtrig[SG_GTRIG_SLOTS];
+  /* P-3：降级起始时刻（ms，0 表示正常）；分组首次触发时刻（ms，按接口与类） */
+  u64 degraded_since_ms;
+  u64 last_trig_ms[SG_IF_MAX][SG_CLS_MAX];
+  /* P-7：上一次观察到的裁决表满状态（主线程维护） */
+  u8 verdict_full_seen;
 } scanguard_main_t;
 
 extern scanguard_main_t scanguard_main;
@@ -231,7 +240,23 @@ void sg_sum_cnt (u32 ifx, u8 cls, sg_cnt_t *sum);
 void sg_det_sweep (sg_thread_t *t, f64 now);
 
 /* 配置与 sgcore 解析（scanguard_cfg.c） */
+/* 挂起原因（与 SDK vpp_sdk_scanguard_suspend_reason 数值一致）。 */
+#define SG_SUSP_NONE 0
+#define SG_SUSP_AUTO_MITIGATION_OFF 1
+#define SG_SUSP_AUTO_BLOCK_OFF 2
+#define SG_SUSP_GATE_DENIED 3
+#define SG_SUSP_URPF_DENIED 4
+#define SG_SUSP_POLICY_SKIP 5
+#define SG_SUSP_TABLE_FULL 6
+#define SG_SUSP_SGCORE_UNAVAILABLE 7
+
+/* 能力位（scanguard_caps_get_reply.features）。 */
+#define SG_FEAT_GLOBAL_GET 0x01
+#define SG_FEAT_STATUS_FULL 0x02
+#define SG_FEAT_VERDICT_EVENTS 0x04
+
 void sg_resolve_sgcore (void);
+u8 sg_effective_actions_ex (u8 actions, u8 *block_suspended, u8 *reason);
 int sg_attack_set (u32 sw_if_index, u8 attack, const sg_attack_cfg_t *in);
 int sg_if_clear (u32 sw_if_index);
 int sg_reason_ok (const char *r);

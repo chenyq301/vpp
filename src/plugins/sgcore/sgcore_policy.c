@@ -788,6 +788,22 @@ sgcore_auto_block_on (void)
 }
 
 __clib_export int
+sgcore_auto_mitigation_on (void)
+{
+  return !!(sg_cfg_get () & SG_CFG_AUTO_MITIGATION);
+}
+
+/* 裁决表用量（P-7）：live/cap/满标志/恢复迟滞百分比。 */
+__clib_export void
+sgcore_verdict_usage (u32 *live, u32 *cap, u8 *full, u32 *hyst)
+{
+  *live = sgcore_main.verdict.live;
+  *cap = sgcore_main.verdict_cap;
+  *full = sgcore_main.verdict_full;
+  *hyst = sgcore_main.verdict_hyst_pct;
+}
+
+__clib_export int
 sgcore_verdict_clear (u8 all, u32 sw_if_index, u8 attack, u32 src,
 		      const char *reason)
 {

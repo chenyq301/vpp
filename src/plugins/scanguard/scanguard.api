@@ -22,6 +22,20 @@ define scanguard_caps_get_reply
   u32 workers;
   bool sgcore_available;
   u32 alert_rate_per_s;
+  u32 features;	/* SG_FEAT_*：1 global_get（P-1），2 状态字段（P-3），4 VERDICT 事件（P-7） */
+};
+
+define scanguard_global_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define scanguard_global_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 alert_rate_per_s;
 };
 
 autoreply define scanguard_global_set
@@ -81,6 +95,9 @@ define scanguard_attack_details
   u8 actions;
   u8 effective_actions;
   bool block_suspended;
+  u8 block_suspend_reason;	/* SG_SUSP_*（P-3/P-4） */
+  u64 degraded_since_ms;	/* 0 表示未降级 */
+  u64 last_trigger_ms;		/* 0 表示从未触发（分组首次触发时刻） */
   u32 max_rate;
   u32 window_ms;
   u32 block_time_min;
@@ -131,6 +148,8 @@ define scanguard_alert
   u16 dst_port;
   u32 count;
   u64 ts_ms;
+  u32 cap;		/* VERDICT_* 有效：裁决表上限 */
+  u32 hyst_pct;		/* VERDICT_* 有效：恢复迟滞（C-21） */
 };
 
 /* 事件绑定：订阅 rpc 与事件类型（vppapigen 要求，同 laguard.api）。 */

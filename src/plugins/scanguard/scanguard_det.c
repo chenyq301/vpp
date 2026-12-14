@@ -376,6 +376,8 @@ sg_alert_emit (sg_thread_t *t, u32 ifx, u8 cls, u8 action, u32 src, u32 dst,
   t->tokens -= 1;
   a = &t->ring[head % SG_ALERT_RING];
   a->kind = 0;
+  a->cap = 0;
+  a->hyst = 0;
   a->cls = cls;
   a->action = action;
   a->ifx = ifx;

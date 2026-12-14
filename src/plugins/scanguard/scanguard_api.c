@@ -40,6 +40,19 @@ vl_api_scanguard_caps_get_t_handler (vl_api_scanguard_caps_get_t *mp)
 		  rmp->sgcore_available = __atomic_load_n (
 		    &scanguard_main.sgcore_ok, __ATOMIC_ACQUIRE);
 		  rmp->alert_rate_per_s = htonl (scanguard_main.alert_rate_per_s);
+		  rmp->features = htonl (SG_FEAT_GLOBAL_GET | SG_FEAT_STATUS_FULL |
+					 SG_FEAT_VERDICT_EVENTS);
+		}));
+}
+
+static void
+vl_api_scanguard_global_get_t_handler (vl_api_scanguard_global_get_t *mp)
+{
+  vl_api_scanguard_global_get_reply_t *rmp;
+  int rv = 0;
+
+  REPLY_MACRO2 (VL_API_SCANGUARD_GLOBAL_GET_REPLY, ({
+		  rmp->alert_rate_per_s = htonl (scanguard_main.alert_rate_per_s);
 		}));
 }
 
@@ -128,7 +141,7 @@ sg_send_attack_details (vl_api_registration_t *reg, u32 context, u32 sw, u8 a)
   scanguard_main_t *sm = &scanguard_main;
   sg_attack_cfg_t *c = &sm->cfg[sw][a];
   vl_api_scanguard_attack_details_t *d;
-  u8 bs = 0;
+  u8 bs = 0, reason = SG_SUSP_NONE;
 
   d = vl_msg_api_alloc (sizeof (*d));
   clib_memset (d, 0, sizeof (*d));
@@ -138,8 +151,12 @@ sg_send_attack_details (vl_api_registration_t *reg, u32 context, u32 sw, u8 a)
   d->attack = a;
   d->enabled = c->enabled;
   d->actions = c->actions;
-  d->effective_actions = sg_effective_actions (c->actions, &bs);
+  d->effective_actions = sg_effective_actions_ex (c->actions, &bs, &reason);
   d->block_suspended = bs;
+  d->block_suspend_reason = reason;
+  d->degraded_since_ms = clib_host_to_net_u64 (
+    reason == SG_SUSP_SGCORE_UNAVAILABLE ? sm->degraded_since_ms : 0);
+  d->last_trigger_ms = clib_host_to_net_u64 (sm->last_trig_ms[sw][a]);
   d->max_rate = htonl (c->max_rate);
   d->window_ms = htonl (c->window_ms);
   d->block_time_min = htonl (c->block_time_min);

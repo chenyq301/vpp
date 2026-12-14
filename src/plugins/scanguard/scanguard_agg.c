@@ -95,10 +95,13 @@ sg_agg_transition (sg_thread_t *agg, u32 ifx, u8 cls, u32 src, u32 gdst,
   u8 bs = 0, eff = sg_effective_actions (c->actions, &bs);
   sg_cnt_t *cnt = &agg->cnt[ifx][cls];
 
+  __atomic_store_n (&scanguard_main.last_trig_ms[ifx][cls],
+		    (u64) (now * 1000.0), __ATOMIC_RELAXED);
+
   if (eff & SG_ACT_ALERT)
     sg_alert_emit (agg, ifx, cls, eff, src, cls == SG_CLS_PORT_SCAN ? gdst : 0,
 		   cls == SG_CLS_PORT_SCAN ? (u16) elem : 0, c->max_rate, now);
-  if (bs)
+  if (bs && (c->actions & SG_ACT_BLOCK))
     cnt->block_denied++;
   if ((eff & SG_ACT_DROP) && scanguard_main.sgcore_ok)
     scanguard_main.sgc_request_verdict (ifx, cls, src,

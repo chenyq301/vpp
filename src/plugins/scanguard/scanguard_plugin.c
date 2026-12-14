@@ -104,12 +104,48 @@ sg_alert_drain (vlib_main_t *vm)
 	      mp->dst_port = htons (a->dport);
 	      mp->count = htonl (a->count);
 	      mp->ts_ms = clib_host_to_net_u64 ((u64) (a->ts * 1000.0));
+	      mp->cap = htonl (a->cap);
+	      mp->hyst_pct = htonl (a->hyst);
 	      vl_api_send_msg (reg, (u8 *) mp);
 	    }
 	  tail++;
 	  __atomic_store_n (&t->ring_tail, tail, __ATOMIC_RELEASE);
 	}
     }
+}
+
+/*
+ * P-7：裁决表满状态变化时入告警环（kind 1 VERDICT_FULL，2 VERDICT_RECOVERED）。
+ * 状态由 sgcore 维护（满表与迟滞，C-21）；这里只观察并转发边沿，主线程调用。
+ */
+static void
+sg_verdict_poll (vlib_main_t *vm)
+{
+  scanguard_main_t *sm = &scanguard_main;
+  sg_thread_t *t = &sm->th[SG_AGG_IDX];
+  u32 live = 0, cap = 0, hyst = 0, head, tail;
+  u8 full = 0;
+  sg_alert_t *a;
+
+  if (!__atomic_load_n (&sm->sgcore_ok, __ATOMIC_ACQUIRE))
+    return;
+  sm->sgc_verdict_usage (&live, &cap, &full, &hyst);
+  if (full == sm->verdict_full_seen)
+    return;
+  sm->verdict_full_seen = full;
+  head = __atomic_load_n (&t->ring_head, __ATOMIC_RELAXED);
+  tail = __atomic_load_n (&t->ring_tail, __ATOMIC_ACQUIRE);
+  if (head - tail >= SG_ALERT_RING)
+    return;
+  a = &t->ring[head % SG_ALERT_RING];
+  clib_memset (a, 0, sizeof (*a));
+  a->kind = full ? 1 : 2;
+  a->cls = 0xff;
+  a->count = live;
+  a->cap = cap;
+  a->hyst = hyst;
+  a->ts = vlib_time_now (vm);
+  __atomic_store_n (&t->ring_head, head + 1, __ATOMIC_RELEASE);
 }
 
 static uword
@@ -126,6 +162,7 @@ scanguard_proc_fn (vlib_main_t *vm, vlib_node_runtime_t *rt, vlib_frame_t *f)
       if ((tick++ % 100) == 0)
 	sg_resolve_sgcore ();
       sg_agg_run (vlib_time_now (vm));
+      sg_verdict_poll (vm);
       sg_alert_drain (vm);
     }
   return 0;
