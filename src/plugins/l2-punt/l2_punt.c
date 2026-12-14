@@ -126,6 +126,16 @@ l2_punt_classify (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan)
     {
       if (cls == L2_PUNT_API_CLASS_OTHER)
 	continue;
+      /*
+       * ARP 没有固定组播目的 MAC（请求是广播，应答是单播），
+       * 只能按 ethertype 0x0806 匹配。
+       */
+      if (cls == L2_PUNT_API_CLASS_ARP)
+	{
+	  if (ethertype_or_llc == 0x0806)
+	    return cls;
+	  continue;
+	}
       if (clib_memcmp (dst_mac, pm->class_dst_mac[cls], 6) != 0)
 	continue;
       /* BPDU 用 LLC DSAP 0x42 区分，其余用 ethertype。 */
