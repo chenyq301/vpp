@@ -1,0 +1,215 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * sgcore.api - 统一源策略插件 binary API（P1）
+ *
+ * 约定：
+ *   - 地址为 u8[4]（网络序），前缀长度单独给出；
+ *   - reason 为 NUL 结尾的 u8[64]，长度 1–63，无空格（见 sgcore/01 §2、C-16）；
+ *   - retval 使用 VNET_API_ERROR_*；能力不支持返回 -ENOSYS 对应值（见 sgcore/01 §11）。
+ */
+option version = "1.0.0";
+
+autoreply define sgcore_auto_mitigation_set
+{
+  u32 client_index;
+  u32 context;
+  bool enable;
+  u8 reason[64];
+};
+
+autoreply define sgcore_block_policy_set
+{
+  u32 client_index;
+  u32 context;
+  bool auto_block;
+  u8 gate_mask;
+  u8 reason[64];
+};
+
+autoreply define sgcore_global_set
+{
+  u32 client_index;
+  u32 context;
+  u32 verdict_drop_cap;
+  u8 reason[64];
+};
+
+autoreply define sgcore_allow_add_del
+{
+  u32 client_index;
+  u32 context;
+  bool is_add;
+  u8 address[4];
+  u8 len;
+  u32 expire_min;
+  u8 reason[64];
+};
+
+autoreply define sgcore_protect_add_del
+{
+  u32 client_index;
+  u32 context;
+  bool is_add;
+  u8 address[4];
+  u8 len;
+  u8 reason[64];
+};
+
+autoreply define sgcore_block_add_del
+{
+  u32 client_index;
+  u32 context;
+  bool is_add;
+  u8 address[4];
+  u32 expire_min;
+  u8 reason[64];
+};
+
+autoreply define sgcore_verdict_clear
+{
+  u32 client_index;
+  u32 context;
+  bool clear_all;
+  u32 sw_if_index;
+  u8 attack;
+  u8 src[4];
+  u8 reason[64];
+};
+
+autoreply define sgcore_interface_enable_disable
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  bool enable;
+};
+
+define sgcore_caps_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_caps_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 version;
+  u32 verdict_drop_cap_max;
+  u32 block_slots;
+  u32 verdict_slots;
+  u32 allow_max;
+  u32 protect_max;
+};
+
+define sgcore_stats_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_stats_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 block_live;
+  u32 verdict_live;
+  u32 verdict_cap;
+  bool verdict_full;
+  u32 allow_count;
+  u32 protect_count;
+  u64 gate_denied;
+  u64 urpf_denied;
+  u64 policy_skip;
+  u64 table_full;
+  u64 verdict_drop_rejected;
+  u64 req_pushed;
+  u64 req_dropped;
+  u64 txn_reentry;
+};
+
+/* ---------------- dump 接口（运维查看，sgcore/01 §11） ---------------- */
+
+define sgcore_allow_dump
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_allow_details
+{
+  u32 context;
+  u8 address[4];
+  u8 len;
+  u32 expire_s;
+  u8 reason[64];
+};
+
+define sgcore_protect_dump
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_protect_details
+{
+  u32 context;
+  u8 address[4];
+  u8 len;
+  u8 reason[64];
+};
+
+define sgcore_block_dump
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_block_details
+{
+  u32 context;
+  u8 address[4];
+  u32 expire_s;
+};
+
+define sgcore_verdict_dump
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_verdict_details
+{
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  u8 src[4];
+  u8 dst[4];
+  u64 since_ms;
+  u64 hits;
+};
+
+/* C-20 审计保留条数、C-21 恢复迟滞百分比：SDK 初始化配置（默认 1000、10）。 */
+autoreply define sgcore_retention_set
+{
+  u32 client_index;
+  u32 context;
+  u32 audit_retain;
+  u32 verdict_hyst_pct;
+  u8 reason[64];
+};
+
+define sgcore_retention_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_retention_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 audit_retain;
+  u32 verdict_hyst_pct;
+};
+

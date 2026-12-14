@@ -1,0 +1,24 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * sgcore_test.api - 测试专用 API（仅 SGCORE_TEST_HOOKS 构建编译；不进入正式插件）。
+ */
+option version = "1.0.0";
+
+autoreply define sgcore_debug_request
+{
+  u32 client_index;
+  u32 context;
+  u8 type;	/* 1 BLOCK_REQ，2 VERDICT_REQ */
+  u32 sw_if_index;
+  u8 attack;
+  u8 src[4];
+  u8 dst[4];
+  u32 block_min;
+};
+
+autoreply define sgcore_debug_clock_advance
+{
+  u32 client_index;
+  u32 context;
+  u32 seconds;
+};

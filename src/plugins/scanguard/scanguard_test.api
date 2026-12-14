@@ -1,0 +1,18 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * scanguard_test.api - 测试专用 API（仅 SCANGUARD_TEST_HOOKS 构建编译）。
+ * 用途：模拟某个 worker 上报 DISTINCT 事件，验证跨 worker 聚合（不依赖多队列网卡）。
+ */
+option version = "1.0.0";
+
+autoreply define scanguard_debug_dist
+{
+  u32 client_index;
+  u32 context;
+  u32 thread;	/* 模拟的 worker 线程索引（0 为主线程，使用对应事件环） */
+  u32 sw_if_index;
+  u8 attack;
+  u8 src[4];
+  u8 gdst[4];	/* 端口扫描时为目的地址；ip-sweep 为 0 */
+  u8 elem[4];	/* ip-sweep：目的地址（网络序原始）；port-scan：目的端口（网络序，低 2 字节） */
+};

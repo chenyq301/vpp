@@ -1,0 +1,140 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * scanguard.api - 扫描探测防护插件 binary API（v3.4，P1）。
+ *
+ * 约定：地址为 u8[4] 网络序；reason 为 NUL 结尾的 u8[64]（1–63 字节，无空格，C-16）；
+ * 写操作必须携带 reason（scanguard/02 §0）；retval 使用 VNET_API_ERROR_* 或 vpp-sdk 的 errno。
+ */
+option version = "1.0.0";
+
+define scanguard_caps_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define scanguard_caps_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 version;
+  u32 attack_mask;
+  u32 workers;
+  bool sgcore_available;
+  u32 alert_rate_per_s;
+};
+
+autoreply define scanguard_global_set
+{
+  u32 client_index;
+  u32 context;
+  u32 alert_rate_per_s;
+  u8 reason[64];
+};
+
+autoreply define scanguard_attack_set
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  bool enabled;
+  u8 actions;
+  u32 max_rate;
+  u32 window_ms;
+  u32 block_time_min;
+  u8 reason[64];
+};
+
+autoreply define scanguard_if_clear
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 reason[64];
+};
+
+autoreply define scanguard_verdict_clear
+{
+  u32 client_index;
+  u32 context;
+  bool clear_all;
+  u32 sw_if_index;
+  u8 attack;
+  u8 src[4];
+  u8 reason[64];
+};
+
+define scanguard_attack_dump
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;	/* ~0 表示全部接口 */
+};
+
+define scanguard_attack_details
+{
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+  bool enabled;
+  u8 actions;
+  u8 effective_actions;
+  bool block_suspended;
+  u32 max_rate;
+  u32 window_ms;
+  u32 block_time_min;
+};
+
+define scanguard_stats_get
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;
+  u8 attack;
+};
+
+define scanguard_stats_get_reply
+{
+  u32 context;
+  i32 retval;
+  u64 triggered;
+  u64 matched;
+  u64 dropped;
+  u64 copied;
+  u64 alerted;
+  u64 alert_dropped;
+  u64 block_requested;
+  u64 block_denied;
+  u64 table_full;
+  u64 skipped_allow;
+  u64 skipped_detected;
+};
+
+autoreply define scanguard_want_alerts
+{
+  u32 client_index;
+  u32 context;
+  bool enable;
+};
+
+/* 事件：检测触发时发送（订阅后）。无 context 字段。 */
+define scanguard_alert
+{
+  u32 client_index;
+  u8 kind;	/* 0 DETECT */
+  u32 sw_if_index;
+  u8 attack;
+  u8 action;
+  u8 src[4];
+  u8 dst[4];
+  u16 dst_port;
+  u32 count;
+  u64 ts_ms;
+};
+
+/* 事件绑定：订阅 rpc 与事件类型（vppapigen 要求，同 laguard.api）。 */
+service
+{
+  rpc scanguard_want_alerts returns scanguard_want_alerts_reply events scanguard_alert;
+};
