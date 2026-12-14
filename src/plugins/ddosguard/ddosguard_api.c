@@ -339,11 +339,11 @@ vl_api_ddosguard_stats_dump_t_handler (vl_api_ddosguard_stats_dump_t *mp)
 			     dm->msg_id_base);
       d->context = mp->context;
       d->attack = i;
-      d->hits = clib_host_to_net_u64 (dm->hits[i]);
-      d->dropped = clib_host_to_net_u64 (dm->dropped[i]);
-      d->limited = clib_host_to_net_u64 (dm->limited[i]);
-      d->blocked = clib_host_to_net_u64 (dm->blocked[i]);
-      d->alerted = clib_host_to_net_u64 (dm->alerted[i]);
+      d->hits = clib_host_to_net_u64 (ddosguard_stat_sum (DDOSGUARD_STAT_HITS, i));
+      d->dropped = clib_host_to_net_u64 (ddosguard_stat_sum (DDOSGUARD_STAT_DROPPED, i));
+      d->limited = clib_host_to_net_u64 (ddosguard_stat_sum (DDOSGUARD_STAT_LIMITED, i));
+      d->blocked = clib_host_to_net_u64 (ddosguard_stat_sum (DDOSGUARD_STAT_BLOCKED, i));
+      d->alerted = clib_host_to_net_u64 (ddosguard_stat_sum (DDOSGUARD_STAT_ALERTED, i));
       d->alert_dropped = clib_host_to_net_u64 (dm->alert_dropped);
       vl_api_send_msg (reg, (u8 *) d);
     }

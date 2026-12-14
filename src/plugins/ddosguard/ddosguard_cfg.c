@@ -4,6 +4,7 @@
 #include <vlib/vlib.h>
 #include <vnet/vnet.h>
 #include <vnet/ip/ip.h>
+#include <vnet/feature/feature.h>
 #include <vlibmemory/api.h>
 #include <ddosguard/ddosguard.h>
 
@@ -95,6 +96,25 @@ ddosguard_cfg_if_set (u32 sw_if_index, u8 enabled, u8 block_allowed)
 
   if (sw_if_index >= 256)
     return -2;
+
+  /* 接口使能必须联动特征弧；检查返回值，失败时回滚并不得发布快照。 */
+  {
+    int rv4 = vnet_feature_enable_disable ("ip4-unicast", "ddosguard-ip4",
+					   sw_if_index, enabled ? 1 : 0, 0, 0);
+    int rv6 = vnet_feature_enable_disable ("ip6-unicast", "ddosguard-ip6",
+					   sw_if_index, enabled ? 1 : 0, 0, 0);
+    if (rv4 || rv6)
+      {
+	if (!rv4)
+	  vnet_feature_enable_disable ("ip4-unicast", "ddosguard-ip4",
+				       sw_if_index, 0, 0, 0);
+	if (!rv6)
+	  vnet_feature_enable_disable ("ip6-unicast", "ddosguard-ip6",
+				       sw_if_index, 0, 0, 0);
+	return -7;
+      }
+  }
+
   n = snapshot_for_write ();
   n->if_enabled[sw_if_index] = enabled;
   n->if_block_allowed[sw_if_index] = block_allowed;
@@ -237,7 +257,7 @@ ddosguard_cfg_block_add (const ddosguard_key_t *key, u32 timeout_s,
       b = pool_elt_at_index (dm->block_pool, kv.value - 1);
       if (!manual && b->manual)
 	return -7;
-      b->expire_s = timeout_s ? vlib_time_now (dm->vlib_main) + timeout_s : 0;
+      b->expire_s = timeout_s ? unix_time_now () + timeout_s : 0;
       b->blocked = 0;
       return 0;
     }
@@ -247,7 +267,7 @@ ddosguard_cfg_block_add (const ddosguard_key_t *key, u32 timeout_s,
   pool_get_zero (dm->block_pool, b);
   b->key = *key;
   b->attack_id = manual ? 0xFE : attack_id;
-  b->first_seen_s = vlib_time_now (dm->vlib_main);
+  b->first_seen_s = unix_time_now ();
   b->expire_s = timeout_s ? b->first_seen_s + timeout_s : 0;
   b->manual = manual;
   kv.value = b - dm->block_pool + 1;
@@ -280,7 +300,7 @@ ddosguard_rule_add (const ddosguard_rule_key_t *key, u8 attack, u8 actions,
   ddosguard_main_t *dm = &ddosguard_main;
   clib_bihash_kv_40_8_t kv;
   ddosguard_rule_t *r;
-  f64 now = vlib_time_now (dm->vlib_main);
+  f64 now = unix_time_now ();
 
   clib_memset (&kv, 0, sizeof (kv));
   clib_memcpy_fast (kv.key, key, sizeof (*key));

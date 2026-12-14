@@ -176,15 +176,34 @@ typedef struct
   (DDOSGUARD_SKETCH_ROWS * DDOSGUARD_SKETCH_COLS * DDOSGUARD_SKETCH_BUCKETS)
 #define DDOSGUARD_SKETCH_IDX(r, col, b) \
   (((u32) (r) * DDOSGUARD_SKETCH_COLS + (col)) * DDOSGUARD_SKETCH_BUCKETS + (b))
+#define DDOSGUARD_SKETCH_MAX 0xffffffffu
+#define DDOSGUARD_MARK_MAGIC 0x44444755u	/* "DDGU"：给 scanguard 的跳过标记 */
+
+/* 把 victim hash 与检测点 ID 混合，使各检测点拥有独立的 sketch 空间 */
+static_always_inline u64
+ddosguard_mix_hash (u64 h, u8 attack)
+{
+  h ^= (u64) attack + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdULL;
+  h ^= h >> 33;
+  return h;
+}
 
 typedef struct
 {
-  /* 双缓冲：worker 原子读 cur 指针；process 翻转并读旧缓冲 */
-  u16 *victim[2];
-  u16 *src[2];
-  u8 cur;			/* 0/1，__atomic 读写 */
+  /* 单缓冲 + 10 个时间桶：worker 写当前桶，process 读上一桶，互不覆盖。
+   * 不再做双缓冲翻转/清零，消除与 worker 旧 frame 的数据竞争。 */
+  u32 *victim;
+  u32 *src;
   u64 sketch_saturated;
   u64 errors;
+  /* 每 worker 独立计数，控制面聚合，避免全局非原子写 */
+  u64 hits[DDOSGUARD_N_ATTACKS];
+  u64 dropped[DDOSGUARD_N_ATTACKS];
+  u64 limited[DDOSGUARD_N_ATTACKS];
+  u64 blocked[DDOSGUARD_N_ATTACKS];
+  u64 alerted[DDOSGUARD_N_ATTACKS];
 } ddosguard_per_thread_t;
 
 typedef struct
@@ -241,12 +260,7 @@ typedef struct
   ddosguard_alert_per_thread_t *alert_pt;
   ddosguard_sample_t **sample_rings;
 
-  u64 hits[DDOSGUARD_N_ATTACKS];
-  u64 dropped[DDOSGUARD_N_ATTACKS];
-  u64 limited[DDOSGUARD_N_ATTACKS];
-  u64 blocked[DDOSGUARD_N_ATTACKS];
-  u64 alerted[DDOSGUARD_N_ATTACKS];
-  u64 alert_dropped;
+  u64 alert_dropped;		/* 控制面写，原子访问 */
   u64 rule_full;
   u64 block_full;
   u64 rule_installed;
@@ -255,6 +269,7 @@ typedef struct
   u32 client_index_want;		/* 订阅告警的客户端（单客户端简化） */
   u32 want_alert;
   u32 punt_reason_copy;
+  u32 epoch_s;			/* 上一个epoch的整秒，仅秒变化时翻转缓冲 */
   u8 bucket;			/* 当前 1s 桶号，process 每秒推进 */
 
   f64 last_detect;
@@ -307,6 +322,15 @@ void ddosguard_key_set (ddosguard_key_t *k, u32 fib, u8 af, u8 plen,
 u8 *format_ddosguard_key (u8 *s, va_list *args);
 u8 *format_ddosguard_attack (u8 *s, va_list *args);
 u8 *format_ddosguard_action (u8 *s, va_list *args);
+
+/* 控制面聚合：从各 worker 的 per-thread 计数求和 */
+u64 ddosguard_stat_sum (u32 kind, u8 attack);
+#define DDOSGUARD_STAT_HITS     0
+#define DDOSGUARD_STAT_DROPPED  1
+#define DDOSGUARD_STAT_LIMITED  2
+#define DDOSGUARD_STAT_BLOCKED  3
+#define DDOSGUARD_STAT_ALERTED  4
+#define DDOSGUARD_STAT_SAT      5
 
 /* 命令行初始化 */
 void ddosguard_cli_init (vlib_main_t *vm);
