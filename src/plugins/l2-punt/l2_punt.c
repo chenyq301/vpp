@@ -510,9 +510,21 @@ l2_punt_update_itf_features (u32 sw_if_index)
 				L2_PUNT_API_CLASS_ARP) != L2_PUNT_API_ACTION_FWD)
     need_arp = 1;
 
-  (void) vnet_l2_feature_enable_disable ("l2-input-nonip",
-					 "l2-punt-input", sw_if_index,
-					 need, 0, 0);
+  /*
+   * 幂等去重：vnet_feature_enable_disable_with_index() 在 enable=1 时每次都会
+   * vnet_config_add_feature（vec_add 不去重），重复调用会把同一个 feature
+   * 叠加到弧上（feature_count 累加、cfg 出现多份 l2-punt-input），
+   * 禁用时也只删一份。这里只在状态变化时调用启用/禁用。
+   */
+  /*
+   * 注意：vnet_feature_is_enabled() 返回的是"是否配置/0/错误码(负数)"，
+   * 0 表示未启用，负数才表示错误；这里统一用 (> 0) 判断已启用。
+   */
+  if (!(vnet_feature_is_enabled ("l2-input-nonip", "l2-punt-input",
+				 sw_if_index) > 0) != !need)
+    (void) vnet_l2_feature_enable_disable ("l2-input-nonip",
+					   "l2-punt-input", sw_if_index,
+					   need, 0, 0);
   /*
    * vnet_l2_feature_enable_disable() 只在弧的 have-features 状态"变化"时
    * 才去置/清 l2-input 位图里的 INPUT_FEAT_ARC 位。若该位此前被其它路径
@@ -528,8 +540,10 @@ l2_punt_update_itf_features (u32 sw_if_index)
    * 已校验 sw_if_index。这里直接用 vnet_feature_enable_disable（arp 弧不是
    * l2 子弧，不需要 l2input bitmap）。
    */
-  (void) vnet_feature_enable_disable ("arp", "l2-punt-input", sw_if_index,
-				      need_arp, 0, 0);
+  if (!(vnet_feature_is_enabled ("arp", "l2-punt-input", sw_if_index) > 0) !=
+      !need_arp)
+    (void) vnet_feature_enable_disable ("arp", "l2-punt-input", sw_if_index,
+					need_arp, 0, 0);
 }
 
 /*
