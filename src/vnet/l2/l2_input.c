@@ -319,7 +319,22 @@ set_int_l2_mode (vlib_main_t * vm, vnet_main_t * vnet_main,	/*           */
       config->flags = L2_INPUT_FLAG_NONE;
       config->shg = 0;
       config->bd_index = 0;
-      config->feature_bitmap = L2INPUT_FEAT_DROP;
+      /*
+       * Preserve the L2 input feature-arc enable bit across mode changes.
+       *
+       * l2_punt_update_itf_features() enables the "l2-input-nonip" feature
+       * arc (INPUT_FEAT_ARC bit) once via vnet_l2_feature_enable_disable(),
+       * which only calls l2input_intf_bitmap_enable() when the arc's
+       * have-features state changes.  A switchport -> switchport access vlan
+       * move (set_l2_bridge disable then enable) passes through MODE_L3,
+       * and the assignment below used to clear INPUT_FEAT_ARC permanently:
+       * the arc feature config stayed installed (had_features == true), so
+       * it was never re-applied, and LACP/LLDP/BPDU frames never entered
+       * the l2-input-nonip arc again (l2-input went straight to l2-learn).
+       */
+      config->feature_bitmap =
+	(config->feature_bitmap & L2INPUT_FEAT_INPUT_FEAT_ARC) |
+	L2INPUT_FEAT_DROP;
 
       /* Clear L2 output config */
       out_config = l2output_intf_config (sw_if_index);

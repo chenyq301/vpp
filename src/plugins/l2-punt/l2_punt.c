@@ -514,6 +514,16 @@ l2_punt_update_itf_features (u32 sw_if_index)
 					 "l2-punt-input", sw_if_index,
 					 need, 0, 0);
   /*
+   * vnet_l2_feature_enable_disable() 只在弧的 have-features 状态"变化"时
+   * 才去置/清 l2-input 位图里的 INPUT_FEAT_ARC 位。若该位此前被其它路径
+   * 清掉（例如 set_int_l2_mode(MODE_L3) 的 feature_bitmap 赋值），
+   * feature 配置仍在（had==has==true），位图位就再也回不来，l2-input
+   * 会绕过 l2-input-nonip 弧（LACP/LLDP/BPDU 上送失败）。
+   * 这里显式按 need 同步该位，保证弧一定被进入（need=false 时清除）。
+   */
+  l2input_intf_bitmap_enable (sw_if_index, L2INPUT_FEAT_INPUT_FEAT_ARC,
+			      need ? 1 : 0);
+  /*
    * arp 弧的 feature 只能给"接口存在且有效"的 sw_if_index 启用；VAPI 层
    * 已校验 sw_if_index。这里直接用 vnet_feature_enable_disable（arp 弧不是
    * l2 子弧，不需要 l2input bitmap）。
