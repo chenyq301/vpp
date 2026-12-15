@@ -76,6 +76,91 @@ vl_api_l2_punt_itf_class_set_t_handler (vl_api_l2_punt_itf_class_set_t * mp)
   REPLY_MACRO (VL_API_L2_PUNT_ITF_CLASS_SET_REPLY);
 }
 
+/*
+ * per-port × reason 动作设置（l2_punt_itf_reason_set）。
+ *
+ * 说明：
+ *   - reason_id 合法范围 0..320（L2_PUNT_REASON_MAX-1），其余返回 INVALID_VALUE；
+ *   - action 合法值 FWD/DROP/COPY/REDIRECT/EXCEPTION/FORWARD_TO_CPU；
+ *   - enable=false 清除该 (sw, reason) 规则（回退 class/全局）；
+ *   - 变更后刷新 feature（l2-input-nonip + arp 弧）。
+ */
+static void
+vl_api_l2_punt_itf_reason_set_t_handler (vl_api_l2_punt_itf_reason_set_t *
+					 mp)
+{
+  vl_api_l2_punt_itf_reason_set_reply_t *rmp;
+  int rv = 0;
+  u32 sw_if_index = ntohl (mp->sw_if_index);
+  u16 reason = ntohs (mp->reason_id);
+
+  if (reason >= L2_PUNT_REASON_MAX)
+    rv = VNET_API_ERROR_INVALID_VALUE;
+  else if (mp->enable &&
+	   mp->action > L2_PUNT_API_ACTION_FORWARD_TO_CPU)
+    rv = VNET_API_ERROR_INVALID_VALUE;
+  else if (!vnet_sw_interface_is_api_valid (vnet_get_main (), sw_if_index))
+    rv = VNET_API_ERROR_INVALID_SW_IF_INDEX;
+
+  if (rv == 0)
+    {
+      l2_punt_itf_reason_set (sw_if_index, reason, mp->action, mp->enable);
+      l2_punt_update_itf_features (sw_if_index);
+    }
+
+  REPLY_MACRO (VL_API_L2_PUNT_ITF_REASON_SET_REPLY);
+}
+
+/* dump：per-port × reason 配置。 */
+static void
+vl_api_l2_punt_itf_reason_dump_t_handler (vl_api_l2_punt_itf_reason_dump_t *
+					  mp)
+{
+  vl_api_registration_t *reg;
+  l2_punt_main_t *pm = &l2_punt_main;
+  u32 sw_if_index = ntohl (mp->sw_if_index);
+  u32 lo, hi;
+
+  reg = vl_api_client_index_to_registration (mp->client_index);
+  if (!reg)
+    return;
+
+  if (sw_if_index == (u32) ~ 0)
+    {
+      lo = 0;
+      hi = pm->itf_reason_action ? vec_len (pm->itf_reason_action) : 0;
+    }
+  else
+    {
+      lo = sw_if_index;
+      hi = sw_if_index + 1;
+    }
+
+  for (u32 sw = lo; sw < hi; sw++)
+    {
+      if (!pm->itf_reason_action || sw >= vec_len (pm->itf_reason_action) ||
+	  !pm->itf_reason_action[sw])
+	continue;
+      for (u16 r = 0; r < L2_PUNT_REASON_MAX; r++)
+	{
+	  u8 a = pm->itf_reason_action[sw][r];
+	  vl_api_l2_punt_itf_reason_details_t *rmp;
+
+	  if (a == L2_PUNT_REASON_ACTION_UNSET)
+	    continue;
+	  rmp = vl_msg_api_alloc (sizeof (*rmp));
+	  clib_memset (rmp, 0, sizeof (*rmp));
+	  rmp->_vl_msg_id = htons (VL_API_L2_PUNT_ITF_REASON_DETAILS +
+				   pm->msg_id_base);
+	  rmp->context = mp->context;
+	  rmp->sw_if_index = htonl (sw);
+	  rmp->reason_id = htons (r);
+	  rmp->action = a;
+	  vl_api_send_msg (reg, (u8 *) rmp);
+	}
+    }
+}
+
 /* 自定义匹配规则（带 reason 绑定，reply 回填分配的 reason_id）。 */
 static void
 vl_api_l2_punt_class_dst_add_del_t_handler (
@@ -209,7 +294,7 @@ send_itf_class_details (vl_api_registration_t * reg, u32 context,
       rmp->context = context;
       rmp->sw_if_index = htonl (sw_if_index);
       rmp->cls = cls;
-      rmp->action = l2_punt_action_get (sw_if_index, cls);
+      rmp->action = l2_punt_reason_action_get (sw_if_index, cls, cls);
       if (st)
 	{
 	  rmp->rx_packets = clib_host_to_net_u64 (st->rx_packets);

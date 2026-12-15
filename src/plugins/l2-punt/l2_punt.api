@@ -16,11 +16,16 @@ option version = "1.0.0";
 import "vnet/interface_types.api";
 import "vnet/ethernet/ethernet_types.api";
 
-/** \brief L2 控制报文处理动作
-    @param FWD      - 直通，不上送
-    @param DROP     - 丢弃，不上送
-    @param COPY     - 复制一份送 CPU，原帧继续转发
-    @param REDIRECT - 只送 CPU，原帧不再转发
+/** \brief 报文处理动作（per-port × reason 配置）
+    @param FWD             - 直通，不上送（正常转发）
+    @param DROP            - 丢弃，不上送
+    @param COPY            - = COPY_TO_CPU：数据面继续转发，同时复制一份送 CPU
+    @param REDIRECT        - 只送 CPU，原帧不再转发（旧语义，兼容保留）
+    @param EXCEPTION       - 协议/异常报文上 CPU（最高优先级，受 punt-policy 限速）；
+                             用于 BPDU/LACP/EAPOL/LLDP/PTP/ARP 等协议报文，
+                             其 reason_id 与原有协议 reason 相同（0..5）
+    @param FORWARD_TO_CPU  - 普通优先级上送 CPU（如路由到本机的报文），
+                             数据面语义同 redirect（原帧不再转发），受 punt-policy 限速
 */
 enum l2_punt_action : u8
 {
@@ -28,6 +33,8 @@ enum l2_punt_action : u8
   L2_PUNT_API_ACTION_DROP = 1,
   L2_PUNT_API_ACTION_COPY = 2,
   L2_PUNT_API_ACTION_REDIRECT = 3,
+  L2_PUNT_API_ACTION_EXCEPTION = 4,
+  L2_PUNT_API_ACTION_FORWARD_TO_CPU = 5,
 };
 
 /** \brief 内置报文分类
@@ -73,6 +80,50 @@ autoreply define l2_punt_itf_class_set
   vl_api_l2_punt_class_t cls;
   vl_api_l2_punt_action_t action;
   bool enable;
+};
+
+/** \brief 配置某接口上某 reason 的报文动作（per-port × reason）
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param sw_if_index - 接口索引（VPP sw_if_index）
+    @param reason_id - reason 编号：0..5 协议（bpdu/lacp/eapol/lldp/ptp/arp）、
+                       6 other、65..320 自定义；7..64 保留
+    @param action - 动作（FWD/DROP/COPY/REDIRECT/EXCEPTION/FORWARD_TO_CPU）
+    @param enable - true 应用该动作；false 清除该 (port, reason) 规则（回退到
+                    接口 class 规则 / 全局默认）
+
+    查找顺序：接口 reason 规则 > 接口 class 规则（旧 API）> 全局 class 默认。
+*/
+autoreply define l2_punt_itf_reason_set
+{
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+  u16 reason_id;
+  vl_api_l2_punt_action_t action;
+  bool enable;
+};
+
+/** \brief 查询接口上的 per-reason 配置
+    @param client_index - opaque cookie to identify the sender
+    @param context - sender context, to match reply w/ request
+    @param sw_if_index - 接口索引；0xffffffff 表示所有接口
+*/
+define l2_punt_itf_reason_dump
+{
+  u32 client_index;
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+};
+
+/** \brief per-reason 配置详情（仅返回已配置条目，按 reason 升序） */
+define l2_punt_itf_reason_details
+{
+  u32 context;
+  vl_api_interface_index_t sw_if_index;
+  u16 reason_id;
+  vl_api_l2_punt_action_t action;
+  u8 _pad[3];
 };
 
 /** \brief 添加/删除某分类的自定义匹配规则（目标 MAC + ethertype）

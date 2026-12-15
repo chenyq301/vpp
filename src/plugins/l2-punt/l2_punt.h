@@ -85,11 +85,18 @@ typedef struct
   u64 rate_limit_packets;	/* 被 punt-policy 限速 drop 的包 */
 } l2_punt_stats_t;
 
+/* per-port × reason 表中"未配置"的标记（回退到接口 class 规则/全局默认）。 */
+#define L2_PUNT_REASON_ACTION_UNSET 0xFF
+
 /* 插件主结构。 */
 typedef struct
 {
   /* 每接口 × 每分类的动作表：itf_action[sw_if_index][cls] */
   u8 **itf_action;
+  /* 每接口 × 每 reason 的动作表：itf_reason_action[sw_if_index][reason]
+   * （长度 L2_PUNT_REASON_MAX，值 L2_PUNT_REASON_ACTION_UNSET=未配置）。
+   * 查找优先级：reason 表 > class 表 > 全局默认。 */
+  u8 **itf_reason_action;
   /* 全局默认动作：global_action[cls] */
   u8 global_action[L2_PUNT_MAX_CLASS];
 
@@ -166,12 +173,29 @@ int l2_punt_classify_ex (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan,
 int l2_punt_reason_alloc (u16 * reason_out);
 void l2_punt_reason_free (u16 reason);
 
-/* 取生效动作。 */
+/* 取生效动作（兼容旧接口：按 cls 查，不看 reason 表）。 */
 u8 l2_punt_action_get (u32 sw_if_index, u8 cls);
+
+/*
+ * 取生效动作（per-port × reason）：
+ *   1) itf_reason_action[sw][reason] 已配置（!= UNSET）→ 用它；
+ *   2) itf_action[sw][cls] != FWD → 用它（旧 per-class 规则）；
+ *   3) global_action[cls]。
+ */
+u8 l2_punt_reason_action_get (u32 sw_if_index, u16 reason, u8 cls);
 
 /* 设置接口级 / 全局动作。 */
 void l2_punt_itf_class_set (u32 sw_if_index, u8 cls, u8 action, u8 enable);
 void l2_punt_global_class_set (u8 cls, u8 action, u8 enable);
+
+/* per-port × reason 动作设置：enable=false 清除该 (port, reason) 规则。 */
+void l2_punt_itf_reason_set (u32 sw_if_index, u16 reason, u8 action,
+			     u8 enable);
+/* 查询某接口某 reason 的显式配置值；返回 L2_PUNT_REASON_ACTION_UNSET 表示未配置。 */
+u8 l2_punt_itf_reason_get (u32 sw_if_index, u16 reason);
+
+/* 某接口是否配置了任意 per-port reason 规则（供 feature 刷新判断）。 */
+int l2_punt_itf_has_reason_rules (u32 sw_if_index);
 
 /* 取某接口某分类的统计。 */
 l2_punt_stats_t *l2_punt_stats_get (u32 sw_if_index, u8 cls);

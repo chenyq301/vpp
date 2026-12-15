@@ -40,6 +40,7 @@ l2_punt_ensure_itf (l2_punt_main_t * pm, u32 sw_if_index)
   u32 i;
 
   vec_validate (pm->itf_action, sw_if_index);
+  vec_validate (pm->itf_reason_action, sw_if_index);
   vec_validate (pm->itf_stats, sw_if_index);
 
   if (!pm->itf_action[sw_if_index])
@@ -48,6 +49,14 @@ l2_punt_ensure_itf (l2_punt_main_t * pm, u32 sw_if_index)
 	clib_mem_alloc_aligned (L2_PUNT_MAX_CLASS, CLIB_CACHE_LINE_BYTES);
       clib_memset (pm->itf_action[sw_if_index], L2_PUNT_API_ACTION_FWD,
 		   L2_PUNT_MAX_CLASS);
+    }
+  if (!pm->itf_reason_action[sw_if_index])
+    {
+      /* per-port × reason 表：初始全 UNSET（继承 class/全局默认）。 */
+      pm->itf_reason_action[sw_if_index] =
+	clib_mem_alloc_aligned (L2_PUNT_REASON_MAX, CLIB_CACHE_LINE_BYTES);
+      clib_memset (pm->itf_reason_action[sw_if_index],
+		   L2_PUNT_REASON_ACTION_UNSET, L2_PUNT_REASON_MAX);
     }
   if (!pm->itf_stats[sw_if_index])
     {
@@ -82,6 +91,31 @@ l2_punt_action_get (u32 sw_if_index, u8 cls)
 }
 
 /*
+ * 查询某接口某 reason 的生效动作。
+ *
+ * 优先级：per-port reason 规则 > per-port class 规则 > 全局 class 默认。
+ * 说明：reason 表按 (sw_if_index, reason) 查，reason 可为协议 reason（0..5）、
+ *       other（6）或自定义 reason（65..320）；cls 用于回退时定位 class 规则。
+ */
+u8
+l2_punt_reason_action_get (u32 sw_if_index, u16 reason, u8 cls)
+{
+  l2_punt_main_t *pm = &l2_punt_main;
+
+  if (cls >= L2_PUNT_MAX_CLASS)
+    return L2_PUNT_API_ACTION_FWD;
+
+  if (reason < L2_PUNT_REASON_MAX && pm->itf_reason_action &&
+      sw_if_index < vec_len (pm->itf_reason_action) &&
+      pm->itf_reason_action[sw_if_index] &&
+      pm->itf_reason_action[sw_if_index][reason] !=
+	L2_PUNT_REASON_ACTION_UNSET)
+    return pm->itf_reason_action[sw_if_index][reason];
+
+  return l2_punt_action_get (sw_if_index, cls);
+}
+
+/*
  * 接口级动作设置。
  */
 void
@@ -94,6 +128,55 @@ l2_punt_itf_class_set (u32 sw_if_index, u8 cls, u8 action, u8 enable)
   l2_punt_ensure_itf (pm, sw_if_index);
   pm->itf_action[sw_if_index][cls] =
     enable ? action : L2_PUNT_API_ACTION_FWD;
+}
+
+/*
+ * per-port × reason 动作设置。
+ *
+ * enable=true：写 itf_reason_action[sw][reason] = action；
+ * enable=false：清除该 (port, reason) 规则（置 UNSET，回退 class/全局）。
+ */
+void
+l2_punt_itf_reason_set (u32 sw_if_index, u16 reason, u8 action, u8 enable)
+{
+  l2_punt_main_t *pm = &l2_punt_main;
+
+  if (reason >= L2_PUNT_REASON_MAX)
+    return;
+  if (enable && action >= L2_PUNT_API_ACTION_FORWARD_TO_CPU + 1)
+    return;
+  l2_punt_ensure_itf (pm, sw_if_index);
+  pm->itf_reason_action[sw_if_index][reason] =
+    enable ? action : L2_PUNT_REASON_ACTION_UNSET;
+}
+
+/* 查询某接口某 reason 的显式配置值（UNSET=未配置）。 */
+u8
+l2_punt_itf_reason_get (u32 sw_if_index, u16 reason)
+{
+  l2_punt_main_t *pm = &l2_punt_main;
+
+  if (reason >= L2_PUNT_REASON_MAX || !pm->itf_reason_action ||
+      sw_if_index >= vec_len (pm->itf_reason_action) ||
+      !pm->itf_reason_action[sw_if_index])
+    return L2_PUNT_REASON_ACTION_UNSET;
+  return pm->itf_reason_action[sw_if_index][reason];
+}
+
+/* 某接口是否配置了任意 per-port reason 规则。 */
+int
+l2_punt_itf_has_reason_rules (u32 sw_if_index)
+{
+  l2_punt_main_t *pm = &l2_punt_main;
+  u16 r;
+
+  if (!pm->itf_reason_action || sw_if_index >= vec_len (pm->itf_reason_action) ||
+      !pm->itf_reason_action[sw_if_index])
+    return 0;
+  for (r = 0; r < L2_PUNT_REASON_MAX; r++)
+    if (pm->itf_reason_action[sw_if_index][r] != L2_PUNT_REASON_ACTION_UNSET)
+      return 1;
+  return 0;
 }
 
 /*
@@ -389,7 +472,9 @@ l2_punt_update_itf_features (u32 sw_if_index)
 {
   l2_punt_main_t *pm = &l2_punt_main;
   int need = 0;
+  int need_arp = 0;
   int cls;
+  u16 r;
 
   for (cls = 0; cls < L2_PUNT_MAX_CLASS; cls++)
     if (pm->global_action[cls] != L2_PUNT_API_ACTION_FWD ||
@@ -398,9 +483,43 @@ l2_punt_update_itf_features (u32 sw_if_index)
 	 pm->itf_action[sw_if_index][cls] != L2_PUNT_API_ACTION_FWD))
       need = 1;
 
+  /*
+   * per-port × reason 规则：任一 reason 规则为非 FWD 时需要 l2-input-nonip
+   * 弧；ARP(5) 规则为非 FWD 时还需要 arp 弧（三层口 ARP 走 arp feature 弧）。
+   */
+  if (pm->itf_reason_action && sw_if_index < vec_len (pm->itf_reason_action) &&
+      pm->itf_reason_action[sw_if_index])
+    {
+      for (r = 0; r < L2_PUNT_REASON_MAX; r++)
+	{
+	  u8 a = pm->itf_reason_action[sw_if_index][r];
+	  if (a == L2_PUNT_REASON_ACTION_UNSET ||
+	      a == L2_PUNT_API_ACTION_FWD)
+	    continue;
+	  need = 1;
+	  if (r == L2_PUNT_API_CLASS_ARP)
+	    need_arp = 1;
+	}
+    }
+
+  /*
+   * 三层口/SVI 的 ARP：挂在 VPP "arp" feature 弧（runs_before arp-reply），
+   * 需要同时看 per-port reason 的 ARP 规则和全局/接口 ARP 动作。
+   */
+  if (l2_punt_reason_action_get (sw_if_index, L2_PUNT_API_CLASS_ARP,
+				L2_PUNT_API_CLASS_ARP) != L2_PUNT_API_ACTION_FWD)
+    need_arp = 1;
+
   (void) vnet_l2_feature_enable_disable ("l2-input-nonip",
 					 "l2-punt-input", sw_if_index,
 					 need, 0, 0);
+  /*
+   * arp 弧的 feature 只能给"接口存在且有效"的 sw_if_index 启用；VAPI 层
+   * 已校验 sw_if_index。这里直接用 vnet_feature_enable_disable（arp 弧不是
+   * l2 子弧，不需要 l2input bitmap）。
+   */
+  (void) vnet_feature_enable_disable ("arp", "l2-punt-input", sw_if_index,
+				      need_arp, 0, 0);
 }
 
 /*

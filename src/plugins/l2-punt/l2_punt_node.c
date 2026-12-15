@@ -90,7 +90,28 @@ l2_punt_parse_ethertype (ethernet_header_t * h0)
 }
 
 /*
+ * 判断一个动作是否为"需要上送 CPU"（进入 punt-policy 判决/送 tx 分支）：
+ *   COPY（COPY_TO_CPU）、REDIRECT（旧）、EXCEPTION（协议异常）、
+ *   FORWARD_TO_CPU（普通上送）。
+ */
+static inline int
+l2_punt_action_is_punt (u8 action)
+{
+  return action == L2_PUNT_API_ACTION_COPY ||
+	 action == L2_PUNT_API_ACTION_REDIRECT ||
+	 action == L2_PUNT_API_ACTION_EXCEPTION ||
+	 action == L2_PUNT_API_ACTION_FORWARD_TO_CPU;
+}
+
+/*
  * 主节点。
+ *
+ * 挂载在两条 feature 弧上（共用本节点函数）：
+ *   1) l2-input-nonip：二层成员口的非 IP 帧（BPDU/LACP/EAPOL/LLDP/PTP/ARP
+ *      等），报文 current 指向以太网头；
+ *   2) arp：三层物理口 / SVI(BVI) 的 ARP 报文（arp-input 之后、arp-reply
+ *      之前）。arp-input 收到的报文 current 指向 ARP 头（L3），以太网头在
+ *      current 之前 14 字节，因此解析/上送前需把 current 前移回以太网头。
  */
 VLIB_NODE_FN (l2_punt_input_node)
 (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * frame)
@@ -108,36 +129,70 @@ VLIB_NODE_FN (l2_punt_input_node)
       u32 bi0 = from[0];
       vlib_buffer_t *b0 = vlib_get_buffer (vm, bi0);
       u32 sw_if_index0 = vnet_buffer (b0)->sw_if_index[VLIB_RX];
-      ethernet_header_t *h0 = vlib_buffer_get_current (b0);
-      u16 ethertype = l2_punt_parse_ethertype (h0);
+      ethernet_header_t *h0;
+      u16 ethertype;
       u32 next0 = 0;
       int cls;
       u16 ctx_reason = 0;
       u8 cls_itf = 0xff;	/* 动作/统计用的 cls（0..6） */
       u8 action = L2_PUNT_API_ACTION_FWD;
 
+      /*
+       * 判断当前报文来自哪条弧：
+       *   - l2-input-nonip：l2.l2_len 已由 l2-input 设定（>= 14），current
+       *     指向以太网头；
+       *   - arp 弧：缓冲区有 l3_hdr_offset 且 current 比它晚 0，或 l2_hdr_offset
+       *     在 current 之前 14 字节（arp_input 从以太网头后移 14 字节）。
+       * 这里用最稳妥的方式：若 current != 以太网头（即 l2_hdr_offset 指向
+       * current-14），前移 14 字节；FWD 回弧前回退。
+       */
+      h0 = vlib_buffer_get_current (b0);
+      if (b0->current_data >= vnet_buffer (b0)->l2_hdr_offset &&
+	  b0->current_data - vnet_buffer (b0)->l2_hdr_offset ==
+	    sizeof (ethernet_header_t))
+	{
+	  /*
+	   * 三层口 arp 弧：current 在 ARP 头（ethernet_header + 14 之前）。
+	   * 恢复到以太网头：l2_punt 的解析与上送都要求完整以太帧。
+	   * 注意：l2_hdr_offset 可能为 0（缓冲区首部），不能用 !=0 判断。
+	   */
+	  vlib_buffer_advance (b0, -(int) sizeof (ethernet_header_t));
+	  h0 = vlib_buffer_get_current (b0);
+	}
+
+      ethertype = l2_punt_parse_ethertype (h0);
+
       /* classify_ex 输出：cls（0..6，动作/统计用）与 reason（u16，策略用）。 */
       cls = l2_punt_classify_ex (h0->dst_address, ethertype, 0, &cls_itf,
 				 &ctx_reason);
       if (cls >= 0)
-	action = l2_punt_action_get (sw_if_index0, cls_itf);
+	action = l2_punt_reason_action_get (sw_if_index0, ctx_reason,
+					    cls_itf);
 
       /*
-       * punt-policy 判决：仅对需要上送 CPU 的动作（COPY/REDIRECT）。
+       * punt-policy 判决：仅对需要上送 CPU 的动作（COPY/REDIRECT/
+       * EXCEPTION/FORWARD_TO_CPU）。EXCEPTION 同样受限速（防 DoS）。
        *   - PASS : 原动作不变；
-       *   - DROP : 超限丢弃（COPY 丢副本、原帧照常回弧；REDIRECT 丢原帧不回弧）；
-       *   - FWD  : COPY 原帧照常回弧（等价 FWD），REDIRECT 回弧。
+       *   - DROP : 超限丢弃（COPY 丢副本、原帧照常回弧；redirect/exception/
+       *            forward-to-cpu 丢原帧不回弧）；
+       *   - FWD  : COPY 原帧照常回弧（等价 FWD），redirect 类回弧。
        */
-      if (cls >= 0 &&
-	  (action == L2_PUNT_API_ACTION_COPY ||
-	   action == L2_PUNT_API_ACTION_REDIRECT) && l2_punt_main.policy_ops)
+      if (cls >= 0 && l2_punt_action_is_punt (action) &&
+	  l2_punt_main.policy_ops)
 	{
 	  l2_punt_policy_ops_t *ops =
 	    (l2_punt_policy_ops_t *) l2_punt_main.policy_ops;
 	  u8 verdict = L2_PUNT_VERDICT_PASS;
+	  /*
+	   * punt-policy 按"上送类别"判决：COPY=copy 类；REDIRECT/EXCEPTION/
+	   * FORWARD_TO_CPU 都是 redirect 类（原帧不回弧）。
+	   */
+	  u8 policy_action = (action == L2_PUNT_API_ACTION_COPY) ?
+	    L2_PUNT_API_ACTION_COPY : L2_PUNT_API_ACTION_REDIRECT;
 
 	  if (ops->admit &&
-	      ops->admit (sw_if_index0, ctx_reason, action, &verdict) == 0)
+	      ops->admit (sw_if_index0, ctx_reason, policy_action,
+			  &verdict) == 0)
 	    {
 	      if (verdict == L2_PUNT_VERDICT_DROP)
 		{
@@ -146,7 +201,7 @@ VLIB_NODE_FN (l2_punt_input_node)
 		  else
 		    {
 		      /*
-		       * REDIRECT 超限：丢弃原帧，不回弧。
+		       * REDIRECT 类超限：丢弃原帧，不回弧。
 		       * 不能在这里直接 vlib_buffer_free_one：本节点是 feature
 		       * 节点，必须通过 next 帧把 buffer 交给 error-drop 释放
 		       * （与下面 DROP 分支相同，走 next0 = feature_next）。
@@ -186,7 +241,10 @@ VLIB_NODE_FN (l2_punt_input_node)
 	    break;
 	  }
 	case L2_PUNT_API_ACTION_REDIRECT:
-	  /* 原帧直接送 TX（不复制），本节点不再转发它。 */
+	case L2_PUNT_API_ACTION_EXCEPTION:
+	case L2_PUNT_API_ACTION_FORWARD_TO_CPU:
+	  /* 原帧直接送 TX（不复制），本节点不再转发它。
+	   * 统一打上实际动作值（EXCEPTION=4/FORWARD_TO_CPU=5），上层可区分。 */
 	  vlib_set_next_frame_buffer (vm, node, tx_next_index, bi0);
 	  /* 已交给 TX 节点，不再回弧，跳过下面的入下一帧。 */
 	  from += 1;
@@ -212,7 +270,7 @@ VLIB_NODE_FN (l2_punt_input_node)
 	  break;
 	}
 
-      /* 回弧：由 l2-input-feat-arc-end 继续正常 L2 转发。 */
+      /* 回弧：由弧尾继续（l2-input-feat-arc-end 或 arp-reply/arp-disabled）。 */
       vnet_feature_next (&next0, b0);
 
       if (PREDICT_FALSE ((node->flags & VLIB_NODE_FLAG_TRACE)
@@ -287,6 +345,21 @@ VNET_FEATURE_INIT (l2_punt_nonip, static) = {
   .arc_name = "l2-input-nonip",
   .node_name = "l2-punt-input",
   .runs_before = VNET_FEATURES ("l2-input-feat-arc-end"),
+};
+
+/*
+ * 三层口 / SVI(BVI) 的 ARP：挂到 VPP "arp" feature 弧，在 arp-input 之后、
+ * arp-reply/arp-disabled 之前执行。
+ *
+ * 与 l2-input-nonip 弧复用同一个节点函数；节点内按 current 与 l2_hdr_offset
+ * 的关系判断是否来自 arp 弧（current 在 ARP 头，需回退 14 字节到以太网头）。
+ * 是否启用该 feature 由 l2_punt_update_itf_features() 按 per-port ARP 规则
+ * 决定（arp 弧底噪低，只有显式配置 ARP 规则的接口才启用）。
+ */
+VNET_FEATURE_INIT (l2_punt_arp, static) = {
+  .arc_name = "arp",
+  .node_name = "l2-punt-input",
+  .runs_before = VNET_FEATURES ("arp-reply", "arp-disabled"),
 };
 
 /*
