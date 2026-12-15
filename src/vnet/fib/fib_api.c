@@ -178,6 +178,11 @@ fib_api_path_decode (vl_api_fib_path_t *in,
         out->frp_sw_if_index = ntohl(in->sw_if_index);
         out->frp_flags |= FIB_ROUTE_PATH_INTF_RX;
         break;
+    case FIB_API_PATH_TYPE_CPU:
+        /* sw_if_index field carries the CPU nexthop id (1/2) */
+        out->frp_sw_if_index = ntohl(in->sw_if_index);
+        out->frp_flags |= FIB_ROUTE_PATH_CPU;
+        break;
     case FIB_API_PATH_TYPE_DROP:
         out->frp_flags |= FIB_ROUTE_PATH_DROP;
         out->frp_sw_if_index = ~0;
@@ -397,6 +402,11 @@ fib_api_path_encode (const fib_route_path_t * rpath,
     else if (rpath->frp_flags & FIB_ROUTE_PATH_INTF_RX)
     {
         out->type = FIB_API_PATH_TYPE_INTERFACE_RX;
+    }
+    else if (rpath->frp_flags & FIB_ROUTE_PATH_CPU)
+    {
+        out->type = FIB_API_PATH_TYPE_CPU;
+        out->sw_if_index = htonl (rpath->frp_sw_if_index);
     }
     else
     {

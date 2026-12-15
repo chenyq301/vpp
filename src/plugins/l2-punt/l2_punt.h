@@ -139,7 +139,19 @@ typedef struct
 
   /* punt-policy 钩子（NULL 表示未加载，无保护全量上送）。 */
   void *policy_ops;
+
+  /* IP 路由 CPU nexthop 上送的 punt reason（punt-policy 7/8，
+   * vlib_punt_reason_t：由 ip4-cpu-punt 节点设置 b->punt_reason，
+   * punt-dispatch 按 reason 分发到 l2-punt-cpu-tx 节点）。 */
+  u32 cpu_punt_reason_fwd_cpu;
+  u32 cpu_punt_reason_ip_exception;
+  u32 cpu_punt_tx_node_index;
 } l2_punt_main_t;
+
+/* 向 vpp-sdk 客户端 socket 发送一帧（扩展：desc.action 可指定 reason 动作码）。
+ * l2_punt_tx.c 提供，供 l2-punt-tx（COPY）与 l2-punt-cpu-tx 复用。 */
+int l2_punt_send_to_client_ext (vlib_main_t * vm, vlib_buffer_t * b,
+				u32 sw_if_index, u32 action);
 
 extern l2_punt_main_t l2_punt_main;
 

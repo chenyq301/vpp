@@ -17,6 +17,7 @@
 #include <errno.h>
 
 #include <l2-punt/l2_punt.h>
+#include <vlib/punt.h>
 #include <vlib/unix/plugin.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -178,6 +179,56 @@ l2_punt_init (vlib_main_t * vm)
          vlib_log 尚未初始化会静默丢失。 */
       clib_warning ("l2-punt: backfill policy_ops=%p", pm->policy_ops);
     }
+
+  /*
+   * IP 路由 CPU nexthop 上送（FWD_CPU / IP_EXCEPTION）：
+   *   - 分配两个 vlib punt reason（FWD_CPU、IP_EXCEPTION），供 ip4-cpu-punt
+   *     节点设置 b->punt_reason；
+   *   - 把 "l2-punt-cpu-tx" 节点注册为这两个 reason 的 punt 消费者
+   *     （punt-dispatch 按 reason 分发到这里，再送 vpp-sdk 客户端 socket）。
+   * 注意：punt-policy 的 per-reason 配置（7=FWD_CPU、8=IP_EXCEPTION）由
+   * ip4-cpu-punt 节点通过 policy_ops->admit(sw_if_index, 7/8, ...) 调用。
+   */
+  {
+    vlib_punt_reason_t r_fwd = 0, r_exc = 0;
+    vlib_punt_hdl_t hdl = vlib_punt_client_register ("l2-punt-cpu");
+
+    if (hdl < 0)
+      vlib_log_err (l2_punt_logger, "l2-punt: punt client register failed: %d",
+		    hdl);
+    else
+      {
+	int rv;
+
+	rv = vlib_punt_reason_alloc (hdl, "FWD_CPU", NULL, NULL, &r_fwd,
+				     0 /* VNET_PUNT_REASON_F_IP4_PACKET */, NULL);
+	if (rv)
+	  vlib_log_err (l2_punt_logger,
+			"l2-punt: punt reason FWD_CPU alloc failed: %d", rv);
+	rv = vlib_punt_reason_alloc (hdl, "IP_EXCEPTION", NULL, NULL,
+				     &r_exc, 0 /* VNET_PUNT_REASON_F_IP4_PACKET */,
+				     NULL);
+	if (rv)
+	  vlib_log_err (l2_punt_logger,
+			"l2-punt: punt reason IP_EXCEPTION alloc failed: %d",
+			rv);
+	pm->cpu_punt_reason_fwd_cpu = r_fwd;
+	pm->cpu_punt_reason_ip_exception = r_exc;
+	pm->cpu_punt_tx_node_index =
+	  vlib_get_node_by_name (vm, (u8 *) "l2-punt-cpu-tx") ?
+	    vlib_get_node_by_name (vm, (u8 *) "l2-punt-cpu-tx")->index : ~0;
+	if (r_fwd)
+	  (void) vlib_punt_register (hdl, r_fwd, "l2-punt-cpu-tx");
+	if (r_exc)
+	  (void) vlib_punt_register (hdl, r_exc, "l2-punt-cpu-tx");
+	vlib_log_info (l2_punt_logger,
+		       "l2-punt: cpu punt reasons FWD_CPU=%u IP_EXCEPTION=%u "
+		       "(tx node %s)",
+		       r_fwd, r_exc,
+		       pm->cpu_punt_tx_node_index != ~0 ? "l2-punt-cpu-tx" :
+							   "MISSING");
+      }
+  }
 
   vlib_log_info (l2_punt_logger, "l2-punt plugin loaded (socket %s, policy %s)",
 		 pm->server_fd >= 0 ? pm->server_path : "none",

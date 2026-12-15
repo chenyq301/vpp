@@ -1142,6 +1142,7 @@ list(APPEND VNET_SOURCES
   dpo/l3_proxy_dpo.c
   dpo/dvr_dpo.c
   dpo/pw_cw.c
+  dpo/cpu_punt_dpo.c
 )
 
 list(APPEND VNET_MULTIARCH_SOURCES
@@ -1162,6 +1163,7 @@ list(APPEND VNET_HEADERS
   dpo/receive_dpo.h
   dpo/ip_null_dpo.h
   dpo/replicate_dpo.h
+  dpo/cpu_punt_dpo.h
   dpo/dpo.h
 )
 

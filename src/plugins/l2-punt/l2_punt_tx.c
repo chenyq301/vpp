@@ -50,8 +50,9 @@ static char *l2_punt_tx_error_strings[] = {
  *
  * 返回 0 成功，-1 失败。
  */
-static inline int
-l2_punt_send_to_client (vlib_main_t * vm, vlib_buffer_t * b, u32 sw_if_index)
+int
+l2_punt_send_to_client_ext (vlib_main_t * vm, vlib_buffer_t * b, u32 sw_if_index,
+                            u32 action)
 {
   l2_punt_main_t *pm = &l2_punt_main;
   struct msghdr mh = { 0 };
@@ -84,7 +85,7 @@ l2_punt_send_to_client (vlib_main_t * vm, vlib_buffer_t * b, u32 sw_if_index)
     }
 
   desc.sw_if_index = sw_if_index;
-  desc.action = L2_PUNT_API_ACTION_COPY;
+  desc.action = action;
 
   buf = vlib_buffer_get_current (b);
 
@@ -133,7 +134,8 @@ VLIB_NODE_FN (l2_punt_tx_node)
       vlib_buffer_t *b0 = vlib_get_buffer (vm, bi0);
       u32 sw_if_index0 = vnet_buffer (b0)->sw_if_index[VLIB_RX];
 
-      if (l2_punt_send_to_client (vm, b0, sw_if_index0) == 0)
+      if (l2_punt_send_to_client_ext (vm, b0, sw_if_index0,
+				      L2_PUNT_API_ACTION_COPY) == 0)
 	n_sent++;
       else
 	vlib_node_increment_counter (vm, node->node_index,

@@ -71,11 +71,24 @@ vl_api_sw_interface_ip4_enable_disable_t_handler (
 
   VALIDATE_SW_IF_INDEX_END (mp);
 
+  /*
+   * "ip4-not-enabled" is a drop feature (sibling of ip4-drop) in the
+   * ip4-unicast/ip4-multicast feature arcs: enabling the feature means
+   * "IPv4 is NOT enabled on this interface".  The API contract is
+   * "enable - if non-zero enable ip4 on interface, else disable", so
+   * the feature enable_disable argument must be the inverse of
+   * mp->enable (see ip4_sw_interface_enable_disable() in
+   * ip4_forward.c: vnet_feature_enable_disable(..., !is_enable, ...)).
+   *
+   * Previously mp->enable was passed through unchanged, so calling the
+   * API with enable=1 added another "ip4-not-enabled" instance and
+   * left IPv4 disabled on the interface (port IP dataplane broken).
+   */
   vnet_feature_enable_disable ("ip4-unicast", "ip4-not-enabled",
-			       mp->sw_if_index, mp->enable, 0, 0);
+			       mp->sw_if_index, !mp->enable, 0, 0);
 
   vnet_feature_enable_disable ("ip4-multicast", "ip4-not-enabled",
-			       mp->sw_if_index, mp->enable, 0, 0);
+			       mp->sw_if_index, !mp->enable, 0, 0);
 
   BAD_SW_IF_INDEX_LABEL;
 

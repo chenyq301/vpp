@@ -118,6 +118,7 @@ typedef enum dpo_type_t_ {
     DPO_BIER_DISP_ENTRY,
     DPO_IP6_LL,
     DPO_PW_CW,
+    DPO_CPU_PUNT,
     DPO_LAST,
 } __attribute__((packed)) dpo_type_t;
 
@@ -154,6 +155,7 @@ typedef enum dpo_type_t_ {
     [DPO_BIER_DISP_TABLE] = "bier-disp-table",	\
     [DPO_IP6_LL] = "ip6-link-local",	\
     [DPO_PW_CW] = "PW-CW",	\
+    [DPO_CPU_PUNT] = "dpo-cpu-punt",	\
 }
 
 /**

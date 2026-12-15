@@ -26,10 +26,12 @@ const char *punt_policy_reason_names[PUNT_POLICY_MAX_REASON] = {
   [4] = "ptp",
   [5] = "arp",
   [6] = "other",
-  [7] = "reserved",
+  [7] = "FWD_CPU",
+  [8] = "IP_EXCEPTION",
 };
 
-/* 协议名：0..7 知名/预留；8..320 统一 "custom"（自定义 reason，绑定
+/* 协议名：0..8 知名（7=FWD_CPU、8=IP_EXCEPTION：IP 路由 CPU nexthop 上送）
+ * ；9..320 统一 "custom"（自定义 reason，绑定
  * 到 l2-punt 自定义规则；具体 reason_id 由事件/CLI 的 reason 数值体现）。 */
 const char *
 punt_policy_reason_name (u16 reason)
@@ -38,9 +40,7 @@ punt_policy_reason_name (u16 reason)
     return "unknown";
   if (reason >= PUNT_POLICY_REASON_CUSTOM_BASE)
     return "custom";
-  if (reason == PUNT_POLICY_REASON_NONE)
-    return "reserved";
-  if (reason >= 8)
+  if (reason >= 9)
     return "custom";
   return punt_policy_reason_names[reason];
 }
@@ -104,7 +104,7 @@ punt_policy_defaults (punt_policy_snapshot_t * s)
     u8 color;
     u8 prio;
     u8 alert;
-  } tbl[PUNT_POLICY_REASON_CUSTOM_BASE > 8 ? 8 : 8] = {
+  } tbl[9] = {
     { 1000, 128, PUNT_POLICY_COLOR_GREEN, 0, 1 },	/* bpdu */
     { 1000, 128, PUNT_POLICY_COLOR_GREEN, 0, 1 },	/* lacp */
     { 500, 64, PUNT_POLICY_COLOR_GREEN, 1, 1 },	/* eapol */
@@ -112,7 +112,8 @@ punt_policy_defaults (punt_policy_snapshot_t * s)
     { 1000, 128, PUNT_POLICY_COLOR_YELLOW, 2, 1 },	/* ptp */
     { 1000, 128, PUNT_POLICY_COLOR_YELLOW, 3, 1 },	/* arp */
     { 500, 64, PUNT_POLICY_COLOR_YELLOW, 4, 1 },	/* other */
-    { 0, 0, PUNT_POLICY_COLOR_NONE, 7, 0 },	/* reserved */
+    { 2000, 256, PUNT_POLICY_COLOR_YELLOW, 5, 1 },	/* 7: FWD_CPU */
+    { 2000, 256, PUNT_POLICY_COLOR_YELLOW, 5, 1 },	/* 8: IP_EXCEPTION */
   };
   int i;
 
@@ -121,10 +122,10 @@ punt_policy_defaults (punt_policy_snapshot_t * s)
   s->alert_enable = 1;
   s->global_pps = 0;
   s->global_burst = 0;
-  /* 8..64 预留 + 65..320 自定义：默认全 0（不限制、不告警）。 */
+  /* 9..64 预留 + 65..320 自定义：默认全 0（不限制、不告警）。 */
   for (i = 0; i < PUNT_POLICY_MAX_REASON; i++)
     {
-      if (i >= 8)
+      if (i >= 9)
 	{
 	  s->reason[i].pps = 0;
 	  s->reason[i].burst = 0;

@@ -14,6 +14,7 @@
 #include <vnet/dpo/interface_rx_dpo.h>
 #include <vnet/dpo/mpls_disposition.h>
 #include <vnet/dpo/dvr_dpo.h>
+#include <vnet/dpo/cpu_punt_dpo.h>
 #include <vnet/dpo/ip_null_dpo.h>
 #include <vnet/dpo/classify_dpo.h>
 #include <vnet/dpo/pw_cw.h>
@@ -96,6 +97,10 @@ typedef enum fib_path_type_t_ {
      * via a DVR.
      */
     FIB_PATH_TYPE_DVR,
+    /**
+     * CPU punt nexthop (nexthop id 1=FWD_CPU, 2=IP_EXCEPTION)
+     */
+    FIB_PATH_TYPE_CPU,
 } __attribute__ ((packed)) fib_path_type_t;
 
 #define FIB_PATH_TYPES {					\
@@ -112,6 +117,7 @@ typedef enum fib_path_type_t_ {
     [FIB_PATH_TYPE_BIER_TABLE]        = "bier-table",	        \
     [FIB_PATH_TYPE_BIER_FMASK]        = "bier-fmask",	        \
     [FIB_PATH_TYPE_DVR]               = "dvr",   	        \
+    [FIB_PATH_TYPE_CPU]               = "cpu",   	        \
 }
 
 /**
@@ -334,6 +340,12 @@ typedef struct fib_path_t_ {
 	     */
 	    u32 fp_interface;
 	} dvr;
+	struct {
+	    /**
+	     * CPU nexthop id: 1 = FWD_CPU, 2 = IP_EXCEPTION
+	     */
+	    u32 fp_nh_id;
+	} cpu;
     };
     STRUCT_MARK(path_hash_end);
 
@@ -574,6 +586,9 @@ format_fib_path (u8 * s, va_list * args)
         s = format (s, " %U",
                     format_vnet_sw_if_index_name,
                     vnm, path->dvr.fp_interface);
+        break;
+    case FIB_PATH_TYPE_CPU:
+        s = format (s, " cpu-nh:%u", path->cpu.fp_nh_id);
         break;
     case FIB_PATH_TYPE_DEAG:
         s = format (s, " %sfib-index:%d",
@@ -916,6 +931,7 @@ fib_path_unresolve (fib_path_t *path)
     case FIB_PATH_TYPE_INTF_RX:
     case FIB_PATH_TYPE_DEAG:
     case FIB_PATH_TYPE_DVR:
+    case FIB_PATH_TYPE_CPU:
         /*
          * these hold only the path's DPO, which is reset below.
          */
@@ -1187,6 +1203,7 @@ FIXME comment
     case FIB_PATH_TYPE_EXCLUSIVE:
     case FIB_PATH_TYPE_BIER_TABLE:
     case FIB_PATH_TYPE_BIER_IMP:
+    case FIB_PATH_TYPE_CPU:
 	/*
 	 * these path types have no parents. so to be
 	 * walked from one is unexpected.
@@ -1253,6 +1270,8 @@ fib_path_route_flags_to_cfg_flags (const fib_route_path_t *rpath)
 	cfg_flags |= FIB_PATH_CFG_FLAG_ICMP_PROHIBIT;
     if (rpath->frp_flags & FIB_ROUTE_PATH_GLEAN)
 	cfg_flags |= FIB_PATH_CFG_FLAG_GLEAN;
+    if (rpath->frp_flags & FIB_ROUTE_PATH_CPU)
+	cfg_flags |= FIB_PATH_CFG_FLAG_CPU;
 
     return (cfg_flags);
 }
@@ -1340,6 +1359,11 @@ fib_path_create (fib_node_index_t pl_index,
     {
 	path->fp_type = FIB_PATH_TYPE_DVR;
 	path->dvr.fp_interface = rpath->frp_sw_if_index;
+    }
+    else if (rpath->frp_flags & FIB_ROUTE_PATH_CPU)
+    {
+	path->fp_type = FIB_PATH_TYPE_CPU;
+	path->cpu.fp_nh_id = rpath->frp_sw_if_index;
     }
     else if (rpath->frp_flags & FIB_ROUTE_PATH_EXCLUSIVE)
     {
@@ -1620,6 +1644,9 @@ fib_path_cmp_i (const fib_path_t *path1,
 	case FIB_PATH_TYPE_DVR:
 	    res = (path1->dvr.fp_interface - path2->dvr.fp_interface);
 	    break;
+	case FIB_PATH_TYPE_CPU:
+	    res = (path1->cpu.fp_nh_id - path2->cpu.fp_nh_id);
+	    break;
 	case FIB_PATH_TYPE_EXCLUSIVE:
 	    res = dpo_cmp(&path1->exclusive.fp_ex_dpo, &path2->exclusive.fp_ex_dpo);
 	    break;
@@ -1759,6 +1786,9 @@ fib_path_cmp_w_route_path (fib_node_index_t path_index,
 	case FIB_PATH_TYPE_DVR:
 	    res = (path->dvr.fp_interface - rpath->frp_sw_if_index);
 	    break;
+	case FIB_PATH_TYPE_CPU:
+	    res = (path->cpu.fp_nh_id - rpath->frp_sw_if_index);
+	    break;
 	case FIB_PATH_TYPE_EXCLUSIVE:
 	    res = dpo_cmp(&path->exclusive.fp_ex_dpo, &rpath->dpo);
 	    break;
@@ -1887,6 +1917,7 @@ fib_path_recursive_loop_detect (fib_node_index_t path_index,
     case FIB_PATH_TYPE_BIER_FMASK:
     case FIB_PATH_TYPE_BIER_TABLE:
     case FIB_PATH_TYPE_BIER_IMP:
+    case FIB_PATH_TYPE_CPU:
 	/*
 	 * these path types cannot be part of a loop, since they are the leaves
 	 * of the graph.
@@ -2117,6 +2148,11 @@ fib_path_resolve (fib_node_index_t path_index)
                             path->fp_nh_proto,
                             &path->fp_dpo);
         break;
+    case FIB_PATH_TYPE_CPU:
+        cpu_punt_dpo_add_or_lock(path->fp_nh_proto,
+                                 path->cpu.fp_nh_id,
+                                 &path->fp_dpo);
+        break;
     case FIB_PATH_TYPE_RECEIVE:
 	/*
 	 * Resolve via a receive DPO.
@@ -2175,6 +2211,7 @@ fib_path_get_resolving_interface (fib_node_index_t path_index)
         break;
     case FIB_PATH_TYPE_DVR:
 	return (path->dvr.fp_interface);
+    case FIB_PATH_TYPE_CPU:
     case FIB_PATH_TYPE_INTF_RX:
     case FIB_PATH_TYPE_UDP_ENCAP:
     case FIB_PATH_TYPE_SPECIAL:
@@ -2204,6 +2241,7 @@ fib_path_get_resolving_index (fib_node_index_t path_index)
     case FIB_PATH_TYPE_SPECIAL:
     case FIB_PATH_TYPE_DEAG:
     case FIB_PATH_TYPE_DVR:
+    case FIB_PATH_TYPE_CPU:
     case FIB_PATH_TYPE_EXCLUSIVE:
         break;
     case FIB_PATH_TYPE_UDP_ENCAP:
@@ -2343,6 +2381,7 @@ fib_path_contribute_urpf (fib_node_index_t path_index,
     case FIB_PATH_TYPE_BIER_FMASK:
     case FIB_PATH_TYPE_BIER_TABLE:
     case FIB_PATH_TYPE_BIER_IMP:
+    case FIB_PATH_TYPE_CPU:
 	/*
 	 * these path types don't link to an adj
 	 */
@@ -2397,6 +2436,7 @@ fib_path_stack_mpls_disp (fib_node_index_t path_index,
     case FIB_PATH_TYPE_BIER_TABLE:
     case FIB_PATH_TYPE_BIER_IMP:
     case FIB_PATH_TYPE_DVR:
+    case FIB_PATH_TYPE_CPU:
         break;
     }
 
@@ -2639,6 +2679,7 @@ fib_path_contribute_forwarding (fib_node_index_t path_index,
         case FIB_PATH_TYPE_RECEIVE:
         case FIB_PATH_TYPE_SPECIAL:
         case FIB_PATH_TYPE_DVR:
+        case FIB_PATH_TYPE_CPU:
             dpo_copy(dpo, &path->fp_dpo);
             break;
 	}
@@ -2784,6 +2825,10 @@ fib_path_encode (fib_node_index_t path_list_index,
       case FIB_PATH_TYPE_DVR:
           rpath->frp_sw_if_index = path->dvr.fp_interface;
           rpath->frp_flags |= FIB_ROUTE_PATH_DVR;
+          break;
+      case FIB_PATH_TYPE_CPU:
+          rpath->frp_sw_if_index = path->cpu.fp_nh_id;
+          rpath->frp_flags |= FIB_ROUTE_PATH_CPU;
           break;
       case FIB_PATH_TYPE_UDP_ENCAP:
           rpath->frp_udp_encap_id = path->udp_encap.fp_udp_encap_id;

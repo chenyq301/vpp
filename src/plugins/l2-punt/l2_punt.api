@@ -35,6 +35,9 @@ enum l2_punt_action : u8
   L2_PUNT_API_ACTION_REDIRECT = 3,
   L2_PUNT_API_ACTION_EXCEPTION = 4,
   L2_PUNT_API_ACTION_FORWARD_TO_CPU = 5,
+  /* IP 路由 CPU nexthop 上送（reason 7=FWD_CPU、8=IP_EXCEPTION） */
+  L2_PUNT_API_ACTION_FWD_CPU = 6,
+  L2_PUNT_API_ACTION_IP_EXCEPTION = 7,
 };
 
 /** \brief 内置报文分类

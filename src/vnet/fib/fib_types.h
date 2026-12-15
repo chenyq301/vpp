@@ -399,6 +399,9 @@ typedef enum fib_route_path_flags_t_
      * A path that resolves via a glean adjacency
      */
     FIB_ROUTE_PATH_GLEAN = (1 << 19),
+    /* CPU nexthop: packets are punted to CPU (sw_if_index carries the CPU
+     * nexthop id: 1 = FWD_CPU, 2 = IP_EXCEPTION) */
+    FIB_ROUTE_PATH_CPU = (1 << 20),
 } fib_route_path_flags_t;
 
 /**

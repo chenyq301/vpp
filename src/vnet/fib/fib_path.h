@@ -94,9 +94,13 @@ typedef enum fib_path_cfg_attribute_t_ {
      */
     FIB_PATH_CFG_ATTRIBUTE_GLEAN,
     /**
+     * The path is a CPU punt (nexthop id carried in frp_sw_if_index)
+     */
+    FIB_PATH_CFG_ATTRIBUTE_CPU,
+    /**
      * Marker. Add new types before this one, then update it.
      */
-    FIB_PATH_CFG_ATTRIBUTE_LAST = FIB_PATH_CFG_ATTRIBUTE_GLEAN,
+    FIB_PATH_CFG_ATTRIBUTE_LAST = FIB_PATH_CFG_ATTRIBUTE_CPU,
 } __attribute__ ((packed)) fib_path_cfg_attribute_t;
 
 /**
@@ -119,6 +123,7 @@ typedef enum fib_path_cfg_attribute_t_ {
     [FIB_PATH_CFG_ATTRIBUTE_DEAG_SRC] = "deag-src",     \
     [FIB_PATH_CFG_ATTRIBUTE_POP_PW_CW] = "pop-pw-cw",   \
     [FIB_PATH_CFG_ATTRIBUTE_GLEAN] = "glean",           \
+    [FIB_PATH_CFG_ATTRIBUTE_CPU] = "cpu",               \
 }
 
 #define FOR_EACH_FIB_PATH_CFG_ATTRIBUTE(_item) \
@@ -145,6 +150,7 @@ typedef enum fib_path_cfg_flags_t_ {
     FIB_PATH_CFG_FLAG_DEAG_SRC = (1 << FIB_PATH_CFG_ATTRIBUTE_DEAG_SRC),
     FIB_PATH_CFG_FLAG_POP_PW_CW = (1 << FIB_PATH_CFG_ATTRIBUTE_POP_PW_CW),
     FIB_PATH_CFG_FLAG_GLEAN = (1 << FIB_PATH_CFG_ATTRIBUTE_GLEAN),
+    FIB_PATH_CFG_FLAG_CPU = (1 << FIB_PATH_CFG_ATTRIBUTE_CPU),
 } __attribute__ ((packed)) fib_path_cfg_flags_t;
 
 typedef enum fib_path_format_flags_t_

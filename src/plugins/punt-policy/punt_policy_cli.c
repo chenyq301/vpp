@@ -51,9 +51,19 @@ parse_reason (unformat_input_t * input, u16 * out)
       *out = 6;
       return 1;
     }
+  if (unformat (input, "fwd-cpu") || unformat (input, "fwd_cpu"))
+    {
+      *out = PUNT_POLICY_REASON_FWD_CPU;
+      return 1;
+    }
+  if (unformat (input, "ip-exception") || unformat (input, "ip_exception"))
+    {
+      *out = PUNT_POLICY_REASON_IP_EXCEPTION;
+      return 1;
+    }
   if (unformat (input, "reserved"))
     {
-      *out = 7;
+      *out = PUNT_POLICY_REASON_NONE;
       return 1;
     }
   /* 自定义 reason：custom <65..320> 或直接数字 */
@@ -79,7 +89,7 @@ format_punt_policy_summary (u8 * s, va_list * args)
 	      sn->enabled ? "enabled" : "disabled",
 	      sn->alert_enable ? "enabled" : "disabled", sn->global_pps,
 	      sn->global_burst, punt_policy_main.n_threads);
-  s = format (s, "%-9s %-4s %-6s %-6s %-6s %-4s %-4s %-6s %-6s %-8s %-9s "
+  s = format (s, "%-12s %-4s %-6s %-6s %-6s %-4s %-4s %-6s %-6s %-8s %-9s "
 	      "%-8s %-8s %-8s %-8s %s\n",
 	      "reason", "id", "pps", "burst", "color", "prio", "over",
 	      "alert", "a-pps", "c-en", "passed", "limited", "dropped",
@@ -91,13 +101,13 @@ format_punt_policy_summary (u8 * s, va_list * args)
 
       punt_policy_stat_sum (i, &passed, &limited, &dropped, &alerted, &tok);
       /*
-       * 自定义 reason（>=8）默认全 0：只显示“已配置或有流量”的，
-       * 避免 show 输出 300+ 行空行（0..7 始终显示）。
+       * 自定义 reason（>8）默认全 0：只显示“已配置或有流量”的，
+       * 避免 show 输出 300+ 行空行（0..8 始终显示，含 FWD_CPU/IP_EXCEPTION）。
        */
-      if (i >= 8 && rc->pps == 0 && rc->alert_enable == 0 &&
+      if (i > 8 && rc->pps == 0 && rc->alert_enable == 0 &&
 	  passed == 0 && limited == 0 && dropped == 0 && alerted == 0)
 	continue;
-      s = format (s, "%-9s %-4u %-6u %-6u %-6s %-4u %-4s %-6s %-6u %-8s "
+      s = format (s, "%-12s %-4u %-6u %-6u %-6s %-4u %-4s %-6s %-6u %-8s "
 		  "%-9lu %-8lu %-8lu %-8lu %-8lu %lu\n",
 		  punt_policy_reason_name (i), i, rc->pps,
 		  rc->burst ? rc->burst : rc->pps,

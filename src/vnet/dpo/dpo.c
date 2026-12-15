@@ -34,6 +34,7 @@
 #include <vnet/dpo/interface_tx_dpo.h>
 #include <vnet/dpo/mpls_disposition.h>
 #include <vnet/dpo/dvr_dpo.h>
+#include <vnet/dpo/cpu_punt_dpo.h>
 #include <vnet/dpo/l3_proxy_dpo.h>
 #include <vnet/dpo/ip6_ll_dpo.h>
 #include <vnet/dpo/pw_cw.h>
@@ -598,6 +599,7 @@ dpo_module_init (vlib_main_t * vm)
     interface_tx_dpo_module_init();
     mpls_disp_dpo_module_init();
     dvr_dpo_module_init();
+    cpu_punt_dpo_module_init();
     l3_proxy_dpo_module_init();
     pw_cw_dpo_module_init();
 

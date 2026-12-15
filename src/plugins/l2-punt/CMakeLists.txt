@@ -13,6 +13,7 @@ add_vpp_plugin(l2-punt
   l2_punt_cli.c
   l2_punt_node.c
   l2_punt_tx.c
+  l2_punt_cpu.c
 
   API_FILES
   l2_punt.api

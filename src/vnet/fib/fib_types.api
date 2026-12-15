@@ -93,6 +93,10 @@ enum fib_path_type
   FIB_API_PATH_TYPE_INTERFACE_RX,
   /* packet will be sent to a classify table */
   FIB_API_PATH_TYPE_CLASSIFY,
+  /* packet is redirected to CPU (punt): sw_if_index carries the CPU
+     nexthop id (1 = FWD_CPU, 2 = IP_EXCEPTION); packets matching this
+     route are sent to punt-dispatch with the corresponding punt reason */
+  FIB_API_PATH_TYPE_CPU,
 };
 
 /** \brief FIB path
