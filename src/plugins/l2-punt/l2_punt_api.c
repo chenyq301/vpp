@@ -76,26 +76,44 @@ vl_api_l2_punt_itf_class_set_t_handler (vl_api_l2_punt_itf_class_set_t * mp)
   REPLY_MACRO (VL_API_L2_PUNT_ITF_CLASS_SET_REPLY);
 }
 
-/* 自定义匹配规则。 */
+/* 自定义匹配规则（带 reason 绑定，reply 回填分配的 reason_id）。 */
 static void
 vl_api_l2_punt_class_dst_add_del_t_handler (
 					    vl_api_l2_punt_class_dst_add_del_t *
 					    mp)
 {
   vl_api_l2_punt_class_dst_add_del_reply_t *rmp;
+  u16 reason_out = 0;
   int rv;
+  u16 req_reason = ntohs (mp->reason_id);
 
   if (mp->cls >= L2_PUNT_MAX_CLASS)
     rv = VNET_API_ERROR_INVALID_VALUE;
-  else if (l2_punt_class_dst_add_del (mp->cls, mp->is_add, mp->dst_mac,
-				      mp->mac_mask, mp->mac_mask_valid,
-				      ntohs (mp->ethertype),
-				      ntohs (mp->vlan)) < 0)
+  else if (l2_punt_class_dst_add_del_ex (mp->cls, mp->is_add, mp->dst_mac,
+					 mp->mac_mask, mp->mac_mask_valid,
+					 ntohs (mp->ethertype),
+					 ntohs (mp->vlan), req_reason,
+					 &reason_out) < 0)
     rv = VNET_API_ERROR_NO_SUCH_ENTRY;
   else
     rv = 0;
 
-  REPLY_MACRO (VL_API_L2_PUNT_CLASS_DST_ADD_DEL_REPLY);
+  /*
+   * 非 autoreply（reply 带 reason_id，字段与请求不同）：手工构造应答。
+   */
+  rmp = vl_msg_api_alloc (sizeof (*rmp));
+  clib_memset (rmp, 0, sizeof (*rmp));
+  rmp->_vl_msg_id = htons (VL_API_L2_PUNT_CLASS_DST_ADD_DEL_REPLY +
+			   l2_punt_main.msg_id_base);
+  rmp->context = mp->context;
+  rmp->retval = htonl (rv);
+  rmp->reason_id = htons (rv == 0 && mp->is_add ? reason_out : 0);
+  {
+    vl_api_registration_t *reg =
+      vl_api_client_index_to_registration (mp->client_index);
+    if (reg)
+      vl_api_send_msg (reg, (u8 *) rmp);
+  }
 }
 
 /* 客户端 socket 注册（独占）。 */
@@ -256,6 +274,7 @@ vl_api_l2_punt_class_dst_dump_t_handler (vl_api_l2_punt_class_dst_dump_t * mp)
       rmp->mac_mask_valid = d->mac_mask_valid;
       rmp->ethertype = htons (d->ethertype);
       rmp->vlan = htons (d->vlan);
+      rmp->reason_id = htons (d->reason_id);
       vl_api_send_msg (reg, (u8 *) rmp);
     }
 }

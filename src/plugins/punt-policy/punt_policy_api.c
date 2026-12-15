@@ -77,7 +77,7 @@ vl_api_punt_policy_reason_set_t_handler (vl_api_punt_policy_reason_set_t * mp)
   cfg.alert_pps = ntohl (mp->alert_pps);
   cfg.drop_pps = ntohl (mp->drop_pps);
 
-  rv = punt_policy_cfg_reason_set (mp->reason, ntohl (mp->mask), &cfg);
+  rv = punt_policy_cfg_reason_set (ntohs (mp->reason), ntohl (mp->mask), &cfg);
   REPLY_MACRO (VL_API_PUNT_POLICY_REASON_SET_REPLY);
 }
 
@@ -93,7 +93,7 @@ vl_api_punt_policy_reason_get_t_handler (vl_api_punt_policy_reason_get_t * mp)
   if (!reg)
     return;
   clib_memset (&cfg, 0, sizeof (cfg));
-  rv = punt_policy_cfg_reason_get (mp->reason, &cfg);
+  rv = punt_policy_cfg_reason_get (ntohs (mp->reason), &cfg);
 
   rmp = vl_msg_api_alloc (sizeof (*rmp));
   clib_memset (rmp, 0, sizeof (*rmp));
@@ -144,7 +144,7 @@ vl_api_punt_policy_stat_dump_t_handler (vl_api_punt_policy_stat_dump_t * mp)
       d->_vl_msg_id = htons (VL_API_PUNT_POLICY_STAT_DETAILS +
 			     punt_policy_main.msg_id_base);
       d->context = mp->context;
-      d->reason = reason;
+      d->reason = htons ((u16) reason);
       d->color = cfg.color;
       d->priority = cfg.priority;
       d->sw_if_index = htonl (sw_if_index);

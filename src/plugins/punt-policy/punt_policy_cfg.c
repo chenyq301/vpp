@@ -29,11 +29,19 @@ const char *punt_policy_reason_names[PUNT_POLICY_MAX_REASON] = {
   [7] = "reserved",
 };
 
+/* 协议名：0..7 知名/预留；8..320 统一 "custom"（自定义 reason，绑定
+ * 到 l2-punt 自定义规则；具体 reason_id 由事件/CLI 的 reason 数值体现）。 */
 const char *
-punt_policy_reason_name (u8 reason)
+punt_policy_reason_name (u16 reason)
 {
   if (reason >= PUNT_POLICY_MAX_REASON)
     return "unknown";
+  if (reason >= PUNT_POLICY_REASON_CUSTOM_BASE)
+    return "custom";
+  if (reason == PUNT_POLICY_REASON_NONE)
+    return "reserved";
+  if (reason >= 8)
+    return "custom";
   return punt_policy_reason_names[reason];
 }
 
@@ -96,7 +104,7 @@ punt_policy_defaults (punt_policy_snapshot_t * s)
     u8 color;
     u8 prio;
     u8 alert;
-  } tbl[PUNT_POLICY_MAX_REASON] = {
+  } tbl[PUNT_POLICY_REASON_CUSTOM_BASE > 8 ? 8 : 8] = {
     { 1000, 128, PUNT_POLICY_COLOR_GREEN, 0, 1 },	/* bpdu */
     { 1000, 128, PUNT_POLICY_COLOR_GREEN, 0, 1 },	/* lacp */
     { 500, 64, PUNT_POLICY_COLOR_GREEN, 1, 1 },	/* eapol */
@@ -113,8 +121,22 @@ punt_policy_defaults (punt_policy_snapshot_t * s)
   s->alert_enable = 1;
   s->global_pps = 0;
   s->global_burst = 0;
+  /* 8..64 预留 + 65..320 自定义：默认全 0（不限制、不告警）。 */
   for (i = 0; i < PUNT_POLICY_MAX_REASON; i++)
     {
+      if (i >= 8)
+	{
+	  s->reason[i].pps = 0;
+	  s->reason[i].burst = 0;
+	  s->reason[i].color = PUNT_POLICY_COLOR_NONE;
+	  s->reason[i].priority = PUNT_POLICY_PRIO_MAX;
+	  s->reason[i].over_limit = PUNT_POLICY_OVER_DROP;
+	  s->reason[i].alert_enable = 0;
+	  s->reason[i].color_enable = 0;
+	  s->reason[i].alert_pps = PUNT_POLICY_DEFAULT_ALERT_PPS;
+	  s->reason[i].drop_pps = 0;
+	  continue;
+	}
       s->reason[i].pps = tbl[i].pps;
       s->reason[i].burst = tbl[i].burst;
       s->reason[i].color = tbl[i].color;
@@ -162,7 +184,7 @@ punt_policy_snapshot_free_old (void)
 }
 
 static int
-reason_cfg_validate (u8 reason, punt_policy_reason_cfg_t * cfg)
+reason_cfg_validate (u16 reason, punt_policy_reason_cfg_t * cfg)
 {
   if (reason >= PUNT_POLICY_MAX_REASON)
     return -EINVAL;
@@ -180,7 +202,7 @@ reason_cfg_validate (u8 reason, punt_policy_reason_cfg_t * cfg)
 }
 
 int
-punt_policy_cfg_reason_set (u8 reason, u32 mask,
+punt_policy_cfg_reason_set (u16 reason, u32 mask,
 			    const punt_policy_reason_cfg_t * in)
 {
   punt_policy_main_t *pm = &punt_policy_main;
@@ -237,7 +259,7 @@ punt_policy_cfg_reason_set (u8 reason, u32 mask,
 }
 
 int
-punt_policy_cfg_reason_get (u8 reason, punt_policy_reason_cfg_t * out)
+punt_policy_cfg_reason_get (u16 reason, punt_policy_reason_cfg_t * out)
 {
   punt_policy_snapshot_t *cur;
 

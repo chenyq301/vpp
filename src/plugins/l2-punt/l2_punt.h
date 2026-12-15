@@ -34,6 +34,18 @@
 #define L2_PUNT_MAX_CLASS 7
 #define L2_PUNT_MAX_DST 64
 
+/*
+ * reason（限速/统计/告警维度），u16：
+ *   0..7   知名协议（与 l2_punt_class 对齐，7 预留）
+ *   8..64  预留（未来知名协议扩展）
+ *   65..320 自定义 reason（绑定到 OTHER 自定义匹配规则，由规则分配/回收）
+ * 320 之后为 PUNT_POLICY_MAX_REASON 预留（见 punt-policy）。
+ */
+#define L2_PUNT_REASON_CUSTOM_BASE 65
+#define L2_PUNT_REASON_CUSTOM_COUNT 256
+#define L2_PUNT_REASON_MAX 321	/* 合法 reason 0..320 */
+#define L2_PUNT_REASON_ANON_OTHER 6
+
 /* punt 报文描述符版本（与 core punt 保持一致）。 */
 #define L2_PUNT_PACKETDESC_VERSION 1
 
@@ -58,6 +70,7 @@ typedef struct
   u8 mac_mask_valid;
   u16 ethertype;		/* 0xFFFF 表示任意 */
   u16 vlan;			/* 0xFFFF 表示任意 */
+  u16 reason_id;		/* 0=未绑定（用 reason 6）；65..320=绑定的自定义 reason */
   u8 used;
 } l2_punt_dst_t;
 
@@ -87,6 +100,9 @@ typedef struct
   u8 class_dst_mac[L2_PUNT_MAX_CLASS][6];
   /* 自定义规则。 */
   l2_punt_dst_t dst[L2_PUNT_MAX_CLASS][L2_PUNT_MAX_DST];
+
+  /* 自定义 reason 位图（相对 CUSTOM_BASE 的 256 位）：1=已分配。 */
+  u64 custom_reason_bitmap[4];
 
   /* 客户端注册（独占）。 */
   u32 client_index;
@@ -129,8 +145,26 @@ void l2_punt_setup_defaults (l2_punt_main_t * pm);
 /* 配置变更后刷新 feature 状态（per-interface 的弧启用/停用）。 */
 void l2_punt_update_itf_features (u32 sw_if_index);
 
-/* 分类判定：返回分类索引，-1 表示不匹配。 */
+/*
+ * 分类判定：返回分类索引（cls 0..6），-1 表示不匹配（兼容旧接口）。
+ * 注意：结果只给 cls（OTHER 为 6）；若需规则绑定的 reason，用
+ * l2_punt_classify_ex()。
+ */
 int l2_punt_classify (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan);
+
+/*
+ * 分类判定（扩展）：输出 cls（0..6，供动作表/统计）与 reason（u16，供
+ * punt-policy 限速/统计/告警）：
+ *   - 内置分类：cls=0..5，reason=cls；
+ *   - 命中 OTHER 自定义规则：cls=6，reason=规则的 reason_id（未绑定=6）；
+ *   - 不匹配：返回 -1。
+ */
+int l2_punt_classify_ex (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan,
+			 u8 * cls_out, u16 * reason_out);
+
+/* 自定义 reason 分配/释放（65..320，位图）。返回 0 成功；-1 已满/非法。 */
+int l2_punt_reason_alloc (u16 * reason_out);
+void l2_punt_reason_free (u16 reason);
 
 /* 取生效动作。 */
 u8 l2_punt_action_get (u32 sw_if_index, u8 cls);
@@ -142,7 +176,22 @@ void l2_punt_global_class_set (u8 cls, u8 action, u8 enable);
 /* 取某接口某分类的统计。 */
 l2_punt_stats_t *l2_punt_stats_get (u32 sw_if_index, u8 cls);
 
-/* 添加/删除自定义匹配规则。 */
+/*
+ * 添加/删除自定义匹配规则。
+ *   is_add=1: reason_id=0 时自动分配（65..320）并写回 *out_reason_id；
+ *             reason_id 非 65..320（且非 0）→ -1 非法；
+ *             匹配键已存在：绑定已有 reason（若带新 reason 则改绑，旧 reason 释放）。
+ *   is_add=0: 按 (dst_mac, ethertype, vlan, reason_id) 删除：
+ *             reason_id=0 → 删除匹配键规则并释放其 reason（旧语义兼容）；
+ *             reason_id 非 0 → 只删匹配键且 reason 相同的规则并释放该 reason。
+ * 返回 0 成功；-1 失败（非法/未找到/无空闲）。
+ */
+int l2_punt_class_dst_add_del_ex (u8 cls, int is_add, const u8 * dst_mac,
+				  const u8 * mac_mask, u8 mask_valid,
+				  u16 ethertype, u16 vlan, u16 reason_id,
+				  u16 * out_reason_id);
+
+/* 兼容旧签名（reason_id=0；不返回 reason）。 */
 int l2_punt_class_dst_add_del (u8 cls, int is_add, const u8 * dst_mac,
 			       const u8 * mac_mask, u8 mask_valid,
 			       u16 ethertype, u16 vlan);
@@ -161,7 +210,8 @@ int l2_punt_class_dst_add_del (u8 cls, int is_add, const u8 * dst_mac,
 
 typedef struct l2_punt_policy_ops
 {
-  int (*admit) (u32 sw_if_index, u8 reason, u8 action_in, u8 * verdict);
+  /* reason: 0..320（u16）；action_in: L2_PUNT_API_ACTION_COPY/REDIRECT */
+  int (*admit) (u32 sw_if_index, u16 reason, u8 action_in, u8 * verdict);
 } l2_punt_policy_ops_t;
 
 /* 供 punt-policy 插件调用：注册/覆盖钩子（线程/加载顺序无关，仅指针赋值）。 */

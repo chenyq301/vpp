@@ -58,7 +58,7 @@ extern void *punt_policy_l2_ops_get (void);
 /* ---------------- ops 表（交给 l2-punt 调用） ---------------- */
 typedef struct
 {
-  int (*admit) (u32 sw_if_index, u8 reason, u8 action_in, u8 * verdict);
+  int (*admit) (u32 sw_if_index, u16 reason, u8 action_in, u8 * verdict);
 } punt_policy_l2_ops_t;
 
 static punt_policy_l2_ops_t l2_ops = {
@@ -92,7 +92,7 @@ pp_thread_idx (void)
  *   - 同时做全局总出口检查（global_pps>0 时）。
  */
 int
-punt_policy_admit (u32 sw_if_index, u8 reason, u8 action_in, u8 * verdict)
+punt_policy_admit (u32 sw_if_index, u16 reason, u8 action_in, u8 * verdict)
 {
   punt_policy_main_t *pm = &punt_policy_main;
   punt_policy_snapshot_t *s;
@@ -219,7 +219,7 @@ punt_policy_admit (u32 sw_if_index, u8 reason, u8 action_in, u8 * verdict)
 /* ---------------- 告警发送（process 节点/控制面调用） ---------------- */
 
 void
-punt_policy_alert_send (u8 reason, u8 alert_reason, u32 sw_if_index, u8 color,
+punt_policy_alert_send (u16 reason, u8 alert_reason, u32 sw_if_index, u8 color,
 			u8 priority, u32 cfg_pps, u32 observed_pps,
 			u32 dropped, u32 duration_ms)
 {
@@ -257,7 +257,7 @@ punt_policy_alert_send (u8 reason, u8 alert_reason, u32 sw_if_index, u8 color,
   clib_memset (mp, 0, sizeof (*mp));
   mp->_vl_msg_id = htons (VL_API_PUNT_POLICY_ALERT + pm->msg_id_base);
   mp->client_index = pm->client_index_want;
-  mp->reason = reason;
+  mp->reason = htons (reason);
   mp->alert_reason = alert_reason;
   mp->color = color;
   mp->priority = priority;
@@ -395,7 +395,7 @@ punt_policy_stats_reset (void)
 }
 
 void
-punt_policy_stat_sum (u8 reason, u64 * passed, u64 * limited, u64 * dropped,
+punt_policy_stat_sum (u16 reason, u64 * passed, u64 * limited, u64 * dropped,
 		      u64 * alerted, u64 * tokens_x1000)
 {
   punt_policy_main_t *pm = &punt_policy_main;

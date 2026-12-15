@@ -50,6 +50,13 @@ enum l2_punt_class : u8
   L2_PUNT_API_CLASS_OTHER = 6,
 };
 
+/* reason（限速/统计/告警维度，u16）：
+ *   0..7   知名协议 reason（与 l2_punt_class 对齐，7 预留）
+ *   8..64  预留（未来知名协议扩展）
+ *   65..320 自定义 reason（绑定到 OTHER 自定义匹配规则，由规则分配；
+ *           常量见 l2_punt.h: L2_PUNT_REASON_CUSTOM_BASE/COUNT/MAX）
+ * 规则命中后 classify 返回该规则的 reason；动作仍按 cls 查。 */
+
 /** \brief 配置接口上某类报文的动作
     @param client_index - opaque cookie to identify the sender
     @param context - sender context, to match reply w/ request
@@ -79,7 +86,11 @@ autoreply define l2_punt_itf_class_set
     @param ethertype - 匹配的 ethertype；0xFFFF 表示任意
     @param vlan - 匹配的 VLAN；0xFFFF 表示任意
 */
-autoreply define l2_punt_class_dst_add_del
+/**
+ * 添加/删除自定义匹配规则（带 reason 绑定）。
+ * 注意：改为非 autoreply（回复需要回填 reason_id，字段与请求不同）。
+ */
+define l2_punt_class_dst_add_del
 {
   u32 client_index;
   u32 context;
@@ -90,7 +101,19 @@ autoreply define l2_punt_class_dst_add_del
   vl_api_mac_address_t mac_mask;
   u16 ethertype;
   u16 vlan;
+  u16 reason_id;      /* 新增：65..320=绑定/指定；0=自动分配（is_add=1）或按匹配键删除（旧语义） */
+  u16 _pad;
 };
+
+/** \brief 应答：retval 0 成功；reason_id 为分配/绑定的 reason（删除返回 0） */
+define l2_punt_class_dst_add_del_reply
+{
+  u32 context;
+  i32 retval;
+  u16 reason_id;
+  u16 _pad;
+};
+service { rpc l2_punt_class_dst_add_del returns l2_punt_class_dst_add_del_reply; };
 
 /** \brief 客户端注册收包 socket
     @param client_index - opaque cookie to identify the sender
@@ -186,4 +209,6 @@ define l2_punt_class_dst_details
   bool mac_mask_valid;
   u16 ethertype;
   u16 vlan;
+  u16 reason_id;
+  u16 _pad;
 };

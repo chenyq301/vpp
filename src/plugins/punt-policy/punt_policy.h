@@ -25,9 +25,13 @@
 #include <punt-policy/punt_policy.api_enum.h>
 #include <punt-policy/punt_policy.api_types.h>
 
-/* ---------------- reason（协议分类） ---------------- */
-#define PUNT_POLICY_MAX_REASON 8
+/* ---------------- reason（协议分类，u16） ---------------- */
+/* 0..6 知名协议、7 reserved、8..64 预留（未来知名协议）、65..320 自定义 */
+#define PUNT_POLICY_MAX_REASON 321
 #define PUNT_POLICY_REASON_NONE 7
+#define PUNT_POLICY_REASON_CUSTOM_BASE 65
+#define PUNT_POLICY_REASON_CUSTOM_COUNT 256
+#define PUNT_POLICY_REASON_CUSTOM_END (PUNT_POLICY_REASON_CUSTOM_BASE + PUNT_POLICY_REASON_CUSTOM_COUNT)
 
 /* ---------------- 颜色 ---------------- */
 #define PUNT_POLICY_COLOR_NONE 0
@@ -66,7 +70,7 @@
 
 /* 协议名（reason_name，告警事件与 CLI 使用）。 */
 extern const char *punt_policy_reason_names[PUNT_POLICY_MAX_REASON];
-const char *punt_policy_reason_name (u8 reason);
+const char *punt_policy_reason_name (u16 reason);
 const char *punt_policy_color_name_str (u8 color);
 const char *punt_policy_alert_reason_name_str (u8 alert_reason);
 
@@ -191,7 +195,7 @@ extern punt_policy_main_t punt_policy_main;
  *   verdict     : 输出 PUNT_POLICY_VERDICT_*
  * 返回 0 表示已判决；<0 表示 policy 未生效（调用方按 PASS 处理）。
  */
-int punt_policy_admit (u32 sw_if_index, u8 reason, u8 action_in, u8 * verdict);
+int punt_policy_admit (u32 sw_if_index, u16 reason, u8 action_in, u8 * verdict);
 
 /* 导出给 l2-punt 的 ops 表（l2-punt 通过插件符号查询回填）。 */
 void *punt_policy_l2_ops_get (void);
@@ -204,11 +208,11 @@ punt_policy_snapshot_t *punt_policy_snapshot_get (void);
  * 按字段掩码更新某 reason 策略（mask=0 等价 F_ALL）。
  * 返回 0 成功；-EINVAL 参数非法；其他负值为内部错误。
  */
-int punt_policy_cfg_reason_set (u8 reason, u32 mask,
+int punt_policy_cfg_reason_set (u16 reason, u32 mask,
 				const punt_policy_reason_cfg_t * cfg);
 
 /* 读某 reason 当前配置。 */
-int punt_policy_cfg_reason_get (u8 reason, punt_policy_reason_cfg_t * out);
+int punt_policy_cfg_reason_get (u16 reason, punt_policy_reason_cfg_t * out);
 
 /* 全局配置设置/读取。 */
 int punt_policy_cfg_global_set (u8 enabled, u8 alert_enable,
@@ -223,14 +227,14 @@ void punt_policy_defaults (punt_policy_snapshot_t * s);
 void punt_policy_stats_reset (void);
 
 /* 汇总某 reason 的统计（跨 worker）。 */
-void punt_policy_stat_sum (u8 reason, u64 * passed, u64 * limited,
+void punt_policy_stat_sum (u16 reason, u64 * passed, u64 * limited,
 			   u64 * dropped, u64 * alerted, u64 * tokens_x1000);
 
 /* startup.conf 解析（在 init 中调用）。 */
 int punt_policy_parse_config (vlib_main_t * vm, punt_policy_snapshot_t * s);
 
 /* 告警发送（process 节点调用；也供 API/CLI 自测调用）。 */
-void punt_policy_alert_send (u8 reason, u8 alert_reason, u32 sw_if_index,
+void punt_policy_alert_send (u16 reason, u8 alert_reason, u32 sw_if_index,
 			     u8 color, u8 priority, u32 cfg_pps,
 			     u32 observed_pps, u32 dropped, u32 duration_ms);
 

@@ -112,11 +112,15 @@ VLIB_NODE_FN (l2_punt_input_node)
       u16 ethertype = l2_punt_parse_ethertype (h0);
       u32 next0 = 0;
       int cls;
+      u16 ctx_reason = 0;
+      u8 cls_itf = 0xff;	/* 动作/统计用的 cls（0..6） */
       u8 action = L2_PUNT_API_ACTION_FWD;
 
-      cls = l2_punt_classify (h0->dst_address, ethertype, 0);
+      /* classify_ex 输出：cls（0..6，动作/统计用）与 reason（u16，策略用）。 */
+      cls = l2_punt_classify_ex (h0->dst_address, ethertype, 0, &cls_itf,
+				 &ctx_reason);
       if (cls >= 0)
-	action = l2_punt_action_get (sw_if_index0, (u8) cls);
+	action = l2_punt_action_get (sw_if_index0, cls_itf);
 
       /*
        * punt-policy 判决：仅对需要上送 CPU 的动作（COPY/REDIRECT）。
@@ -133,7 +137,7 @@ VLIB_NODE_FN (l2_punt_input_node)
 	  u8 verdict = L2_PUNT_VERDICT_PASS;
 
 	  if (ops->admit &&
-	      ops->admit (sw_if_index0, (u8) cls, action, &verdict) == 0)
+	      ops->admit (sw_if_index0, ctx_reason, action, &verdict) == 0)
 	    {
 	      if (verdict == L2_PUNT_VERDICT_DROP)
 		{
@@ -148,8 +152,8 @@ VLIB_NODE_FN (l2_punt_input_node)
 		       * （与下面 DROP 分支相同，走 next0 = feature_next）。
 		       * 直接把 buffer 标成 DROP 交给 error-drop 处理，不回弧。
 		       */
-		      l2_punt_stats_t *st = l2_punt_stats_get (sw_if_index0,
-							       (u8) cls);
+		      l2_punt_stats_t *st =
+			l2_punt_stats_get (sw_if_index0, cls_itf);
 		      if (st)
 			st->rate_limit_packets++;
 		      b0->error = node->errors[L2_PUNT_ERROR_RATE_LIMIT];
@@ -217,7 +221,7 @@ VLIB_NODE_FN (l2_punt_input_node)
 	  l2_punt_trace_t *t = vlib_add_trace (vm, node, b0, sizeof (*t));
 
 	  t->sw_if_index = sw_if_index0;
-	  t->cls = cls < 0 ? 0xff : (u8) cls;
+	  t->cls = cls_itf;
 	  t->action = action;
 	  t->ethertype = ethertype;
 	  t->next_index = next0;

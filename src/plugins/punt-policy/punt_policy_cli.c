@@ -12,8 +12,10 @@
 #include <punt-policy/punt_policy.h>
 
 static int
-parse_reason (unformat_input_t * input, u8 * out)
+parse_reason (unformat_input_t * input, u16 * out)
 {
+  u32 id;
+
   if (unformat (input, "bpdu"))
     {
       *out = 0;
@@ -54,6 +56,15 @@ parse_reason (unformat_input_t * input, u8 * out)
       *out = 7;
       return 1;
     }
+  /* 自定义 reason：custom <65..320> 或直接数字 */
+  if (unformat (input, "custom %u", &id) || unformat (input, "%u", &id))
+    {
+      if (id < PUNT_POLICY_MAX_REASON)
+	{
+	  *out = (u16) id;
+	  return 1;
+	}
+    }
   return 0;
 }
 
@@ -79,6 +90,13 @@ format_punt_policy_summary (u8 * s, va_list * args)
       u64 passed = 0, limited = 0, dropped = 0, alerted = 0, tok = 0;
 
       punt_policy_stat_sum (i, &passed, &limited, &dropped, &alerted, &tok);
+      /*
+       * 自定义 reason（>=8）默认全 0：只显示“已配置或有流量”的，
+       * 避免 show 输出 300+ 行空行（0..7 始终显示）。
+       */
+      if (i >= 8 && rc->pps == 0 && rc->alert_enable == 0 &&
+	  passed == 0 && limited == 0 && dropped == 0 && alerted == 0)
+	continue;
       s = format (s, "%-9s %-4u %-6u %-6u %-6s %-4u %-4s %-6s %-6u %-8s "
 		  "%-9lu %-8lu %-8lu %-8lu %-8lu %lu\n",
 		  punt_policy_reason_name (i), i, rc->pps,
@@ -161,7 +179,7 @@ static clib_error_t *
 punt_policy_reason_command_fn (vlib_main_t * vm, unformat_input_t * input,
 				vlib_cli_command_t * cmd)
 {
-  u8 reason = 0;
+  u16 reason = 0;
   u32 mask = 0;
   punt_policy_reason_cfg_t cfg;
   u32 v;

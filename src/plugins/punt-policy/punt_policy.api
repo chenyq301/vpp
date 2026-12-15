@@ -88,13 +88,13 @@ autoreply define punt_policy_reason_set
   u32 client_index;
   u32 context;
   u32 mask;           /* PUNT_POLICY_F_*；0 = 全量更新 */
-  u8 reason;          /* 0..6（7 预留） */
+  u16 reason;         /* 0..6 知名；7 预留；65..320 自定义；8..64 预留 */
   u8 color;           /* punt_policy_color */
   u8 priority;        /* 0..7，越小越优先 */
   u8 over_limit;      /* punt_policy_over */
   u8 alert_enable;
   u8 color_enable;    /* 1=按颜色分桶限速 */
-  u8 _pad[2];
+  u8 _pad[1];
   u32 pps;            /* 允许上送速率（包/秒）；0=不限速 */
   u32 burst;          /* 令牌桶深度；0 时取 pps */
   u32 alert_pps;      /* 告警限频（条/秒）；0=默认 10 */
@@ -105,20 +105,20 @@ define punt_policy_reason_get
 {
   u32 client_index;
   u32 context;
-  u8 reason;
-  u8 _pad[3];
+  u16 reason;
+  u16 _pad;
 };
 define punt_policy_reason_get_reply
 {
   u32 context;
   i32 retval;
-  u8 reason;
+  u16 reason;
   u8 color;
   u8 priority;
   u8 over_limit;
   u8 alert_enable;
   u8 color_enable;
-  u8 _pad[2];
+  u8 _pad[1];
   u32 pps;
   u32 burst;
   u32 alert_pps;
@@ -136,10 +136,9 @@ define punt_policy_stat_dump
 define punt_policy_stat_details
 {
   u32 context;
-  u8 reason;
+  u16 reason;
   u8 color;
   u8 priority;
-  u8 _pad;
   u32 sw_if_index;
   u32 pps;
   u32 burst;
@@ -149,10 +148,10 @@ define punt_policy_stat_details
   u64 alerted;
   u64 tokens_x1000;
 };
-service {
-  rpc punt_policy_stat_dump returns punt_policy_stat_details
-    stream punt_policy_stat_details;
-};
+/* 注意：punt_policy_stat_dump 以 _dump 结尾，vapi 会自动按 DUMP 处理
+ * （发送后追加 control_ping，结束时回调 reply==NULL 且 is_last=true）。
+ * 不要写 service stream 声明，否则生成 STREAM+REG 双回调。
+ * 对应服务端 handler 见 punt_policy_api.c（逐 reason 发 stat_details）。 */
 
 /* ---------------- 告警订阅与事件 ---------------- */
 autoreply define punt_policy_want_alert
@@ -177,10 +176,11 @@ autoreply define punt_policy_want_alert
 define punt_policy_alert
 {
   u32 client_index;
-  u8 reason;
+  u16 reason;
   u8 alert_reason;
   u8 color;
   u8 priority;
+  u8 _pad;
   u8 reason_name[16];
   u32 sw_if_index;
   u32 cfg_pps;

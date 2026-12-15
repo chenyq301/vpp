@@ -110,12 +110,14 @@ l2_punt_global_class_set (u8 cls, u8 action, u8 enable)
 }
 
 /*
- * 按目标 MAC + ethertype/LLC 判定报文属于哪个分类。
+ * 按目标 MAC + ethertype/LLC 判定报文分类（cls 0..6）与 reason（u16）。
  *
- * 返回 -1 表示不匹配任何需要上送的分类。
+ * 内置分类：cls=0..5，reason=cls；命中 OTHER 自定义规则：cls=6，
+ * reason=该规则的 reason_id（未绑定则 reason=6）。返回 -1 不匹配。
  */
 int
-l2_punt_classify (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan)
+l2_punt_classify_ex (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan,
+		     u8 * cls_out, u16 * reason_out)
 {
   l2_punt_main_t *pm = &l2_punt_main;
   int cls;
@@ -133,7 +135,7 @@ l2_punt_classify (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan)
       if (cls == L2_PUNT_API_CLASS_ARP)
 	{
 	  if (ethertype_or_llc == 0x0806)
-	    return cls;
+	    goto match;
 	  continue;
 	}
       if (clib_memcmp (dst_mac, pm->class_dst_mac[cls], 6) != 0)
@@ -142,12 +144,12 @@ l2_punt_classify (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan)
       if (cls == L2_PUNT_API_CLASS_BPDU)
 	{
 	  if (ethertype_or_llc == 0x42)
-	    return cls;
+	    goto match;
 	}
       else if (pm->class_dst_mac[cls][0] != 0)
 	{
 	  /* 内置分类的 MAC 有效即视为匹配（ethertype 由 MAC 唯一确定）。 */
-	  return cls;
+	  goto match;
 	}
     }
 
@@ -173,27 +175,108 @@ l2_punt_classify (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan)
 	}
       else if (clib_memcmp (dst_mac, d->dst_mac, 6) != 0)
 	continue;
+      if (cls_out)
+	*cls_out = L2_PUNT_API_CLASS_OTHER;
+      if (reason_out)
+	*reason_out = d->reason_id ? d->reason_id :
+	  L2_PUNT_REASON_ANON_OTHER;
       return L2_PUNT_API_CLASS_OTHER;
     }
 
   return -1;
+
+match:
+  if (cls_out)
+    *cls_out = (u8) cls;
+  if (reason_out)
+    *reason_out = (u16) cls;
+  return cls;
+}
+
+/* 兼容旧接口：仅返回 cls（OTHER 返回 6，不返回规则 reason）。 */
+int
+l2_punt_classify (const u8 * dst_mac, u16 ethertype_or_llc, u16 vlan)
+{
+  return l2_punt_classify_ex (dst_mac, ethertype_or_llc, vlan, 0, 0);
+}
+
+/* 自定义 reason（65..320）位图分配/释放。 */
+int
+l2_punt_reason_alloc (u16 * reason_out)
+{
+  l2_punt_main_t *pm = &l2_punt_main;
+  u32 w, b;
+
+  if (!reason_out)
+    return -1;
+  for (w = 0; w < 4; w++)
+    {
+      if (~pm->custom_reason_bitmap[w] == 0)
+	continue;
+      for (b = 0; b < 64; b++)
+	{
+	  u64 bit = (u64) 1 << b;
+	  if (pm->custom_reason_bitmap[w] & bit)
+	    continue;
+	  pm->custom_reason_bitmap[w] |= bit;
+	  *reason_out = (u16) (L2_PUNT_REASON_CUSTOM_BASE + w * 64 + b);
+	  return 0;
+	}
+    }
+  return -1;			/* 256 个自定义 reason 已满 */
+}
+
+void
+l2_punt_reason_free (u16 reason)
+{
+  l2_punt_main_t *pm = &l2_punt_main;
+  u32 idx;
+
+  if (reason < L2_PUNT_REASON_CUSTOM_BASE || reason >= L2_PUNT_REASON_MAX)
+    return;
+  idx = reason - L2_PUNT_REASON_CUSTOM_BASE;
+  pm->custom_reason_bitmap[idx / 64] &= ~((u64) 1 << (idx % 64));
+}
+
+/* reason_id 合法性：0 或 65..320。 */
+static int
+reason_id_valid (u16 reason)
+{
+  return reason == 0 || (reason >= L2_PUNT_REASON_CUSTOM_BASE &&
+			 reason < L2_PUNT_REASON_MAX);
 }
 
 /*
- * 添加/删除自定义规则。返回 0 成功，-1 失败。
+ * 添加/删除自定义规则（带 reason 绑定）。返回 0 成功，-1 失败。
+ *
+ *   is_add=1:
+ *     - reason_id==0：自动分配 65..320（若匹配键已有规则且已绑定，
+ *       返回其已有 reason；否则分配新 reason）。
+ *     - reason_id!=0（65..320）：指定/改绑该 reason（旧 reason 释放）。
+ *     - 同一 reason 不可被两条规则绑定（若被占用返回失败）。
+ *     - 成功后 *out_reason_id = 该规则的 reason（is_add=0 时写 0）。
+ *   is_add=0:
+ *     - 匹配键 + （reason_id==0 或 reason 相同）的规则删除并释放其 reason。
  */
 int
-l2_punt_class_dst_add_del (u8 cls, int is_add, const u8 * dst_mac,
-			   const u8 * mac_mask, u8 mask_valid, u16 ethertype,
-			   u16 vlan)
+l2_punt_class_dst_add_del_ex (u8 cls, int is_add, const u8 * dst_mac,
+			      const u8 * mac_mask, u8 mask_valid,
+			      u16 ethertype, u16 vlan, u16 reason_id,
+			      u16 * out_reason_id)
 {
   l2_punt_main_t *pm = &l2_punt_main;
   int i;
 
+  if (out_reason_id)
+    *out_reason_id = 0;
   if (cls >= L2_PUNT_MAX_CLASS)
     return -1;
+  if (!reason_id_valid (reason_id))
+    return -1;
+  if (cls != L2_PUNT_API_CLASS_OTHER && reason_id != 0)
+    return -1;			/* 只有 OTHER 自定义规则可绑定 reason */
 
-  /* 先找已有条目（用于删除或更新）。 */
+  /* 查找匹配键已有条目。 */
   for (i = 0; i < L2_PUNT_MAX_DST; i++)
     {
       l2_punt_dst_t *d = &pm->dst[cls][i];
@@ -204,11 +287,33 @@ l2_punt_class_dst_add_del (u8 cls, int is_add, const u8 * dst_mac,
 	{
 	  if (!is_add)
 	    {
+	      if (reason_id != 0 && d->reason_id != reason_id)
+		continue;	/* 按 reason 精确删除：不匹配则继续找 */
+	      l2_punt_reason_free (d->reason_id);
 	      clib_memset (d, 0, sizeof (*d));
 	      return 0;
 	    }
+	  /* 更新已有规则：掩码 + reason 绑定。 */
 	  clib_memcpy (d->mac_mask, mac_mask, 6);
 	  d->mac_mask_valid = mask_valid;
+	  if (reason_id != 0)
+	    {
+	      if (d->reason_id != reason_id)
+		{
+		  l2_punt_reason_free (d->reason_id);
+		  d->reason_id = reason_id;
+		}
+	    }
+	  else if (d->reason_id == 0)
+	    {
+	      u16 r;
+	      if (l2_punt_reason_alloc (&r) == 0)
+		d->reason_id = r;
+	      /* 分配失败则保持未绑定（reason=6），不阻断规则更新 */
+	    }
+	  if (out_reason_id)
+	    *out_reason_id = d->reason_id ? d->reason_id :
+	      L2_PUNT_REASON_ANON_OTHER;
 	  return 0;
 	}
     }
@@ -216,21 +321,55 @@ l2_punt_class_dst_add_del (u8 cls, int is_add, const u8 * dst_mac,
   if (!is_add)
     return -1;
 
-  for (i = 0; i < L2_PUNT_MAX_DST; i++)
-    {
-      l2_punt_dst_t *d = &pm->dst[cls][i];
-      if (d->used)
-	continue;
-      clib_memcpy (d->dst_mac, dst_mac, 6);
-      clib_memcpy (d->mac_mask, mac_mask, 6);
-      d->mac_mask_valid = mask_valid;
-      d->ethertype = ethertype;
-      d->vlan = vlan;
-      d->used = 1;
-      return 0;
-    }
+  /* 新增规则：分配/使用 reason。 */
+  {
+    u16 r = reason_id;
+    int j;
 
-  return -1;
+    if (r == 0)
+      {
+	if (l2_punt_reason_alloc (&r) != 0)
+	  r = 0;		/* 无空闲：接受规则但匿名（reason=6），兼容旧行为 */
+      }
+    else
+      {
+	/* 检查该 reason 是否已被另一条规则占用。 */
+	for (j = 0; j < L2_PUNT_MAX_DST; j++)
+	  {
+	    l2_punt_dst_t *o = &pm->dst[cls][j];
+	    if (o->used && o->reason_id == r)
+	      return -1;
+	  }
+      }
+
+    for (i = 0; i < L2_PUNT_MAX_DST; i++)
+      {
+	l2_punt_dst_t *d = &pm->dst[cls][i];
+	if (d->used)
+	  continue;
+	clib_memcpy (d->dst_mac, dst_mac, 6);
+	clib_memcpy (d->mac_mask, mac_mask, 6);
+	d->mac_mask_valid = mask_valid;
+	d->ethertype = ethertype;
+	d->vlan = vlan;
+	d->reason_id = r;
+	d->used = 1;
+	if (out_reason_id)
+	  *out_reason_id = r ? r : L2_PUNT_REASON_ANON_OTHER;
+	return 0;
+      }
+    l2_punt_reason_free (r);
+    return -1;			/* 表满（64 条） */
+  }
+}
+
+int
+l2_punt_class_dst_add_del (u8 cls, int is_add, const u8 * dst_mac,
+			   const u8 * mac_mask, u8 mask_valid, u16 ethertype,
+			   u16 vlan)
+{
+  return l2_punt_class_dst_add_del_ex (cls, is_add, dst_mac, mac_mask,
+				       mask_valid, ethertype, vlan, 0, 0);
 }
 
 /*
