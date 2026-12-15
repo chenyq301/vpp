@@ -39,6 +39,7 @@ vl_api_sgcore_caps_get_t_handler (vl_api_sgcore_caps_get_t *mp)
 		  rmp->verdict_slots = htonl (SG_VERDICT_SLOTS);
 		  rmp->allow_max = htonl (SG_ALLOW_MAX);
 		  rmp->protect_max = htonl (SG_PROTECT_MAX);
+		  rmp->workers = htonl (vlib_get_n_threads () - 1);
 		}));
 }
 
@@ -215,6 +216,10 @@ vl_api_sgcore_stats_get_t_handler (vl_api_sgcore_stats_get_t *mp)
 		  rmp->req_pushed = clib_host_to_net_u64 (sgcore_req_pushed ());
 		  rmp->req_dropped = clib_host_to_net_u64 (sgcore_req_dropped ());
 		  rmp->txn_reentry = clib_host_to_net_u64 (sm->txn_reentry);
+		  rmp->allow_hits = clib_host_to_net_u64 (sg_node_error_sum (SGCORE_ERROR_ALLOW));
+		  rmp->block_hits = clib_host_to_net_u64 (sg_node_error_sum (SGCORE_ERROR_BLOCKED));
+		  rmp->block_denied = clib_host_to_net_u64 (sm->gate_denied + sm->urpf_denied +
+							    sm->policy_skip);
 		}));
 }
 
@@ -246,6 +251,9 @@ vl_api_sgcore_allow_dump_t_handler (vl_api_sgcore_allow_dump_t *mp)
       d->len = e->len;
       d->expire_s = htonl (e->expire_s);
       clib_memcpy (d->reason, e->reason, SG_REASON_MAX);
+      d->permanent = e->expire_s == 0;
+      d->remaining_s = htonl (e->expire_s > sgcore_main.now_s ?
+			      e->expire_s - sgcore_main.now_s : 0);
       vl_api_send_msg (reg, (u8 *) d);
     }
 }
@@ -305,6 +313,30 @@ vl_api_sgcore_block_dump_t_handler (vl_api_sgcore_block_dump_t *mp)
       addr = SG_BLK_ADDR (w);
       clib_memcpy (d->address, &addr, 4);
       d->expire_s = htonl (SG_BLK_EXP (w));
+      d->permanent = SG_BLK_EXP (w) == 0;
+      d->remaining_s = htonl (SG_BLK_EXP (w) > sgcore_main.now_s ?
+			      SG_BLK_EXP (w) - sgcore_main.now_s : 0);
+      {
+	sg_bmeta_t *m = NULL;
+	u32 j;
+
+	for (j = 0; j < ARRAY_LEN (sgcore_main.bmeta); j++)
+	  if (sgcore_main.bmeta[j].used && sgcore_main.bmeta[j].addr == addr)
+	    {
+	      m = &sgcore_main.bmeta[j];
+	      break;
+	    }
+	if (m)
+	  {
+	    d->origin = m->origin;
+	    d->owner = m->owner;
+	    d->attack = m->attack;
+	    d->reason_count = htonl (m->count);
+	    clib_memcpy (d->reason, m->reason, SG_REASON_MAX);
+	  }
+	else
+	  d->attack = SG_ATTACK_ANY;
+      }
       vl_api_send_msg (reg, (u8 *) d);
     }
 }
@@ -340,6 +372,110 @@ vl_api_sgcore_verdict_dump_t_handler (vl_api_sgcore_verdict_dump_t *mp)
 	atomic_load_explicit (&p->hits, memory_order_relaxed));
       vl_api_send_msg (reg, (u8 *) d);
     }
+}
+
+static void
+vl_api_sgcore_allow_clear_t_handler (vl_api_sgcore_allow_clear_t *mp)
+{
+  vl_api_sgcore_allow_clear_reply_t *rmp;
+  char reason[SG_REASON_MAX + 1];
+  int rv;
+
+  sg_api_reason (mp->reason, reason);
+  rv = sg_allow_clear (reason);
+  REPLY_MACRO (VL_API_SGCORE_ALLOW_CLEAR_REPLY);
+}
+
+static void
+vl_api_sgcore_protect_clear_t_handler (vl_api_sgcore_protect_clear_t *mp)
+{
+  vl_api_sgcore_protect_clear_reply_t *rmp;
+  char reason[SG_REASON_MAX + 1];
+  int rv;
+
+  sg_api_reason (mp->reason, reason);
+  rv = sg_protect_clear (reason);
+  REPLY_MACRO (VL_API_SGCORE_PROTECT_CLEAR_REPLY);
+}
+
+static void
+vl_api_sgcore_block_clear_t_handler (vl_api_sgcore_block_clear_t *mp)
+{
+  vl_api_sgcore_block_clear_reply_t *rmp;
+  char reason[SG_REASON_MAX + 1];
+  int rv;
+
+  sg_api_reason (mp->reason, reason);
+  rv = sg_block_clear (mp->scope, reason);
+  REPLY_MACRO (VL_API_SGCORE_BLOCK_CLEAR_REPLY);
+}
+
+static void
+vl_api_sgcore_global_get_t_handler (vl_api_sgcore_global_get_t *mp)
+{
+  vl_api_sgcore_global_get_reply_t *rmp;
+  int rv = 0;
+
+  REPLY_MACRO2 (VL_API_SGCORE_GLOBAL_GET_REPLY, ({
+		  rmp->verdict_drop_cap = htonl (sgcore_main.verdict_cap);
+		}));
+}
+
+static void
+vl_api_sgcore_auto_mitigation_get_t_handler (vl_api_sgcore_auto_mitigation_get_t *mp)
+{
+  vl_api_sgcore_auto_mitigation_get_reply_t *rmp;
+  int rv = 0;
+
+  REPLY_MACRO2 (VL_API_SGCORE_AUTO_MITIGATION_GET_REPLY, ({
+		  rmp->enable = !!(sg_cfg_get () & SG_CFG_AUTO_MITIGATION);
+		}));
+}
+
+static void
+vl_api_sgcore_block_policy_get_t_handler (vl_api_sgcore_block_policy_get_t *mp)
+{
+  vl_api_sgcore_block_policy_get_reply_t *rmp;
+  u64 cfg = sg_cfg_get ();
+  int rv = 0;
+
+  REPLY_MACRO2 (VL_API_SGCORE_BLOCK_POLICY_GET_REPLY, ({
+		  rmp->auto_block = !!(cfg & SG_CFG_AUTO_BLOCK);
+		  rmp->gate_mask = (cfg & SG_CFG_GATE_URPF_STRICT) ? 0x02 : 0;
+		}));
+}
+
+static void
+vl_api_sgcore_verdict_usage_get_t_handler (vl_api_sgcore_verdict_usage_get_t *mp)
+{
+  vl_api_sgcore_verdict_usage_get_reply_t *rmp;
+  int rv = 0;
+
+  REPLY_MACRO2 (VL_API_SGCORE_VERDICT_USAGE_GET_REPLY, ({
+		  rmp->live = htonl (sgcore_main.verdict.live);
+		  rmp->cap = htonl (sgcore_main.verdict_cap);
+		  rmp->full = sgcore_main.verdict_full;
+		  rmp->hyst_pct = htonl (sgcore_main.verdict_hyst_pct);
+		  rmp->rejected = clib_host_to_net_u64 (sgcore_main.verdict_drop_rejected);
+		}));
+}
+
+static void
+vl_api_sgcore_sync_status_get_t_handler (vl_api_sgcore_sync_status_get_t *mp)
+{
+  vl_api_sgcore_sync_status_get_reply_t *rmp;
+  vlib_main_t *vm = vlib_get_main ();
+  f64 now = vlib_time_now (vm);
+  f64 tick_age = now - sgcore_main.last_tick;
+  f64 urpf_age = now - sgcore_main.urpf_poll_at;
+  int rv = 0;
+
+  REPLY_MACRO2 (VL_API_SGCORE_SYNC_STATUS_GET_REPLY, ({
+		  rmp->proc_stalled = tick_age > 1.0;
+		  rmp->last_tick_age_ms = clib_host_to_net_u64 ((u64) (tick_age * 1000.0));
+		  rmp->urpf_ok_age_ms = clib_host_to_net_u64 ((u64) (urpf_age * 1000.0));
+		  rmp->req_dropped = clib_host_to_net_u64 (sgcore_req_dropped ());
+		}));
 }
 
 #include <sgcore/sgcore.api.c>

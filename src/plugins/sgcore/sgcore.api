@@ -100,6 +100,7 @@ define sgcore_caps_get_reply
   u32 verdict_slots;
   u32 allow_max;
   u32 protect_max;
+  u32 workers;
 };
 
 define sgcore_stats_get
@@ -126,6 +127,9 @@ define sgcore_stats_get_reply
   u64 req_pushed;
   u64 req_dropped;
   u64 txn_reentry;
+  u64 allow_hits;	/* SDK-3：allow 命中（节点错误计数，各线程合计） */
+  u64 block_hits;	/* SDK-3：block 命中 */
+  u64 block_denied;	/* BLOCK 请求被拒合计（门控 + URPF + 策略） */
 };
 
 /* ---------------- dump 接口（运维查看，sgcore/01 §11） ---------------- */
@@ -143,6 +147,8 @@ define sgcore_allow_details
   u8 len;
   u32 expire_s;
   u8 reason[64];
+  bool permanent;	/* SDK：永久条目 */
+  u32 remaining_s;	/* SDK：剩余秒（永久为 0） */
 };
 
 define sgcore_protect_dump
@@ -170,6 +176,13 @@ define sgcore_block_details
   u32 context;
   u8 address[4];
   u32 expire_s;
+  bool permanent;
+  u32 remaining_s;
+  u8 origin;		/* 0 手工，1 自动 */
+  u8 owner;		/* 0 手工，1 scanguard（首次写入者，D-H） */
+  u8 attack;		/* 0xff 表示不适用 */
+  u32 reason_count;
+  u8 reason[64];
 };
 
 define sgcore_verdict_dump
@@ -211,5 +224,103 @@ define sgcore_retention_get_reply
   i32 retval;
   u32 audit_retain;
   u32 verdict_hyst_pct;
+};
+
+/* ---------------- srcpolicy SDK 待补消息（06 §7，已批准） ---------------- */
+
+autoreply define sgcore_allow_clear
+{
+  u32 client_index;
+  u32 context;
+  u8 reason[64];
+};
+
+autoreply define sgcore_protect_clear
+{
+  u32 client_index;
+  u32 context;
+  u8 reason[64];
+};
+
+/* scope：0 手工，1 自动，2 全部（与 SDK clear_scope 一致）。 */
+autoreply define sgcore_block_clear
+{
+  u32 client_index;
+  u32 context;
+  u8 scope;
+  u8 reason[64];
+};
+
+define sgcore_global_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_global_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 verdict_drop_cap;
+};
+
+define sgcore_auto_mitigation_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_auto_mitigation_get_reply
+{
+  u32 context;
+  i32 retval;
+  bool enable;
+};
+
+define sgcore_block_policy_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_block_policy_get_reply
+{
+  u32 context;
+  i32 retval;
+  bool auto_block;
+  u8 gate_mask;
+};
+
+define sgcore_verdict_usage_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_verdict_usage_get_reply
+{
+  u32 context;
+  i32 retval;
+  u32 live;
+  u32 cap;
+  bool full;
+  u32 hyst_pct;
+  u64 rejected;
+};
+
+define sgcore_sync_status_get
+{
+  u32 client_index;
+  u32 context;
+};
+
+define sgcore_sync_status_get_reply
+{
+  u32 context;
+  i32 retval;
+  bool proc_stalled;
+  u64 last_tick_age_ms;
+  u64 urpf_ok_age_ms;
+  u64 req_dropped;
 };
 

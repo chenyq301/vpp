@@ -45,6 +45,13 @@
 #define SG_SRC_TABLE_MAX 8192	/* 每线程、每接口、每类的源（分组）上限 */
 #define SG_ELEM_BUDGET 524288	/* 每线程元素上限 */
 #define SG_ALERT_RING 1024
+/* 审计（P-8，C-20）：环容量上限；默认保留条数（sgcore 不可用时使用）。 */
+#define SG_AUDIT_MAX 10000
+#define SG_AUDIT_RETAIN_DEFAULT 1000
+/* 审计操作码（与 SDK vpp_sdk_scanguard_audit_op 数值一致）。 */
+#define SG_AUDIT_ATTACK_SET 1
+#define SG_AUDIT_IF_CLEAR 2
+#define SG_AUDIT_GLOBAL_SET 3
 #define SG_ALERT_RATE_DEFAULT 100
 #define SG_ALERT_RATE_MAX 100000
 #define SG_MAX_RATE_MAX 10000
@@ -114,6 +121,16 @@ typedef struct
   u32 cap;	/* VERDICT_* 有效 */
   u32 hyst;	/* VERDICT_* 有效 */
 } sg_alert_t;
+
+/* 审计记录（环形，最旧在前；容量由 sgcore 的 audit_retain 决定）。 */
+typedef struct
+{
+  u64 ts_ms;
+  u8 op;
+  u32 sw_if_index;
+  u8 attack;	/* 0xff 表示不适用 */
+  char reason[SG_REASON_MAX + 1];
+} sg_audit_t;
 
 /* DISTINCT 事件：worker 发现新元素（分组内首次出现）时上报给聚合器。 */
 typedef struct
@@ -185,6 +202,8 @@ typedef struct
   int (*sgc_verdict_hit) (u32 sw_if_index, u8 attack, u32 src, u32 dst);
   int (*sgc_auto_mitigation_on) (void);
   void (*sgc_verdict_usage) (u32 *live, u32 *cap, u8 *full, u32 *hyst);
+  u8 (*sgc_block_deny_reason) (u32 sw_if_index);
+  u32 (*sgc_audit_retain) (void);
   int (*sgc_verdict_clear) (u8 all, u32 sw_if_index, u8 attack, u32 src,
 			    const char *reason);
 
@@ -201,6 +220,10 @@ typedef struct
   u64 last_trig_ms[SG_IF_MAX][SG_CLS_MAX];
   /* P-7：上一次观察到的裁决表满状态（主线程维护） */
   u8 verdict_full_seen;
+  /* P-8：审计环 */
+  sg_audit_t audit[SG_AUDIT_MAX];
+  u32 audit_head;
+  u32 audit_n;
 } scanguard_main_t;
 
 extern scanguard_main_t scanguard_main;
@@ -257,6 +280,7 @@ void sg_det_sweep (sg_thread_t *t, f64 now);
 
 void sg_resolve_sgcore (void);
 u8 sg_effective_actions_ex (u8 actions, u8 *block_suspended, u8 *reason);
+u8 sg_status_effective (u32 sw_if_index, u8 actions, u8 *block_suspended, u8 *reason);
 int sg_attack_set (u32 sw_if_index, u8 attack, const sg_attack_cfg_t *in);
 int sg_if_clear (u32 sw_if_index);
 int sg_reason_ok (const char *r);

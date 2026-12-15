@@ -89,6 +89,26 @@ typedef struct
   char reason[SG_REASON_MAX + 1];
 } sg_pfx_t;
 
+/* 块表冷数据（SDK-4）：控制副本，只在主线程读写。按地址（网络序）索引，线性查找。 */
+typedef struct
+{
+  u8 used;
+  u8 origin;	/* SG_ORIGIN_* */
+  u8 owner;	/* SG_OWNER_*（首次写入者） */
+  u8 attack;	/* SG_ATTACK_ANY 表示不适用 */
+  u32 addr;	/* 网络序，与块表一致 */
+  u32 count;	/* 累计写入次数 */
+  char reason[SG_REASON_MAX + 1];	/* 最近一次写入的原因 */
+} sg_bmeta_t;
+
+#define SG_ORIGIN_MANUAL 0
+#define SG_ORIGIN_AUTO 1
+#define SG_OWNER_MANUAL 0
+#define SG_OWNER_SCANGUARD 1
+#define SG_CLEAR_MANUAL 0
+#define SG_CLEAR_AUTO 1
+#define SG_CLEAR_ALL 2
+
 #define SG_WAIT_SAFE() vlib_worker_wait_one_loop ()
 #include "sgcore_tables.h"
 
@@ -101,6 +121,12 @@ typedef struct
   /* 数据面结构 */
   ip4_mtrie_16_t *allow_mtrie;
   u8 urpf_ok[256];	/* 按 sw_if_index 下标（P1 上限 256 个接口） */
+  u8 block_deny[256];	/* P-3：按接口的最近一次 BLOCK 拒绝原因（0 为无；SG_SUSP_* 数值） */
+/* BLOCK 拒绝原因码（与 scanguard 的 SG_SUSP_* 及 SDK 挂起原因数值一致）。 */
+#define SG_DENY_GATE 3
+#define SG_DENY_URPF 4
+#define SG_DENY_POLICY 5
+#define SG_DENY_TABLE 6
 
   /* 控制副本（主线程） */
   sg_pfx_t allow[SG_ALLOW_MAX];
@@ -133,6 +159,13 @@ typedef struct
 
   /* 插件符号：urpf_get_mode（VPP 本地补丁，见 sgcore/01 §7.4） */
   void *urpf_get_mode_fn;
+
+  /* 块表冷数据（SDK-4），容量与块表负载上限一致 */
+  sg_bmeta_t bmeta[SG_BLOCK_SLOTS / 2];
+
+  /* 同步状态（SDK sync_status）：proc 最近一次 tick 与最近一次 uRPF 轮询（秒） */
+  f64 last_tick;
+  f64 urpf_poll_at;
 
   /* 进程与 API */
   vlib_main_t *vlib_main;
@@ -173,6 +206,10 @@ int sg_block_del (u32 addr, const char *reason);
 int sg_verdict_clear_range (u8 all, u32 sw_if_index, u8 attack, u32 src,
 			    const char *reason);
 int sg_expire_sweep (u32 now_s);
+int sg_allow_clear (const char *reason);
+int sg_protect_clear (const char *reason);
+int sg_block_clear (u8 scope, const char *reason);
+u64 sg_node_error_sum (u32 err);
 void sg_urpf_poll (void);
 void sg_drain_rings (vlib_main_t *vm);
 int sg_policy_init (vlib_main_t *vm);

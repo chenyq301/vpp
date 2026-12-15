@@ -29,12 +29,14 @@ sgcore_proc_fn (vlib_main_t *vm, vlib_node_runtime_t *rt, vlib_frame_t *f)
       vlib_process_get_events (vm, NULL);
 
       sgcore_main.now_s = (u32) vlib_time_now (vm) + sgcore_main.clock_offset_s;
+      sgcore_main.last_tick = vlib_time_now (vm);
       sg_drain_rings (vm);
 
       if (++tick % 1000 == 0)
 	{
 	  (void) sg_expire_sweep (sgcore_main.now_s);
 	  sg_urpf_poll ();
+	  sgcore_main.urpf_poll_at = vlib_time_now (vm);
 	}
     }
   return 0;

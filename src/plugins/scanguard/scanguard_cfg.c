@@ -25,7 +25,7 @@ void
 sg_resolve_sgcore (void)
 {
   scanguard_main_t *sm = &scanguard_main;
-  void *f[7];
+  void *f[9];
   u64 t;
 
   if (__atomic_load_n (&sm->sgcore_ok, __ATOMIC_ACQUIRE))
@@ -37,7 +37,9 @@ sg_resolve_sgcore (void)
   f[4] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_verdict_clear");
   f[5] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_auto_mitigation_on");
   f[6] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_verdict_usage");
-  if (!f[0] || !f[1] || !f[2] || !f[3] || !f[4] || !f[5] || !f[6])
+  f[7] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_block_deny_reason");
+  f[8] = vlib_get_plugin_symbol (SG_SGCORE_PLUGIN, "sgcore_audit_retain");
+  if (!f[0] || !f[1] || !f[2] || !f[3] || !f[4] || !f[5] || !f[6] || !f[7] || !f[8])
     {
       /* P-3：记录降级起始时刻（仅第一次），0 保留为"未降级" */
       if (!sm->degraded_since_ms)
@@ -54,6 +56,8 @@ sg_resolve_sgcore (void)
   sm->sgc_verdict_clear = f[4];
   sm->sgc_auto_mitigation_on = f[5];
   sm->sgc_verdict_usage = f[6];
+  sm->sgc_block_deny_reason = f[7];
+  sm->sgc_audit_retain = f[8];
   sm->degraded_since_ms = 0;
   __atomic_store_n (&sm->sgcore_ok, 1, __ATOMIC_RELEASE);
 }
@@ -109,6 +113,32 @@ sg_effective_actions_ex (u8 actions, u8 *block_suspended, u8 *reason)
       *block_suspended = 1;
       *reason = SG_SUSP_AUTO_BLOCK_OFF;
       a = (a & ~SG_ACT_BLOCK) | SG_ACT_DROP;
+    }
+  return a;
+}
+
+/*
+ * 状态用的有效动作（API 与 CLI 使用，不在数据面调用）：在 sg_effective_actions_ex 的基础上，
+ * 再计入 sgcore 最近一次 BLOCK 拒绝（门控 / URPF / 策略 / 表满，P-3）。
+ * BLOCK 被拒时降为 DROP（数据面中 DROP 与 BLOCK 同样丢弃，因此数据面不需要这一步）。
+ */
+u8
+sg_status_effective (u32 sw_if_index, u8 actions, u8 *block_suspended, u8 *reason)
+{
+  scanguard_main_t *sm = &scanguard_main;
+  u8 a = sg_effective_actions_ex (actions, block_suspended, reason);
+
+  if (!*block_suspended && (a & SG_ACT_BLOCK) &&
+      __atomic_load_n (&sm->sgcore_ok, __ATOMIC_ACQUIRE))
+    {
+      u8 d = sm->sgc_block_deny_reason (sw_if_index);
+
+      if (d)
+	{
+	  a = (a & ~SG_ACT_BLOCK) | SG_ACT_DROP;
+	  *block_suspended = 1;
+	  *reason = d;
+	}
     }
   return a;
 }

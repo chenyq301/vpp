@@ -337,7 +337,90 @@ sg_allow_del (u32 addr_net, u8 len, const char *reason)
   return 0;
 }
 
+/* 批量清除 allow：先逐条从 mtrie 删除（长前缀优先，cover 正确），安全点等待一次，再清空控制副本。 */
+int
+sg_allow_clear (const char *reason)
+{
+  u32 i;
+  int rv = sg_reason_ok (reason);
+
+  if (rv)
+    return rv;
+  rv = sg_txn_enter ();
+  if (rv)
+    return rv;
+  for (i = 0; i < SG_ALLOW_MAX; i++)
+    if (sgcore_main.allow[i].used)
+      sgcore_main.allow[i].dying = 1;
+  for (;;)
+    {
+      int best = -1;
+
+      for (i = 0; i < SG_ALLOW_MAX; i++)
+	{
+	  sg_pfx_t *e = &sgcore_main.allow[i];
+
+	  if (e->used && e->dying && !e->dying_gone &&
+	      (best < 0 || e->len > sgcore_main.allow[best].len))
+	    best = (int) i;
+	}
+      if (best < 0)
+	break;
+      allow_mtrie_del ((u32) best);
+    }
+  vlib_worker_wait_one_loop ();
+  for (i = 0; i < SG_ALLOW_MAX; i++)
+    {
+      sg_pfx_t *e = &sgcore_main.allow[i];
+
+      e->used = 0;
+      e->dying = 0;
+      e->dying_gone = 0;
+    }
+  sg_txn_leave ();
+  return 0;
+}
+
 /* ---------------- protect（仅控制副本） ---------------- */
+
+int
+sg_protect_clear (const char *reason)
+{
+  u32 i;
+  int rv = sg_reason_ok (reason);
+
+  if (rv)
+    return rv;
+  rv = sg_txn_enter ();
+  if (rv)
+    return rv;
+  for (i = 0; i < SG_PROTECT_MAX; i++)
+    sgcore_main.protect[i].used = 0;
+  sg_txn_leave ();
+  return 0;
+}
+
+/* 节点错误计数（allow / block 命中）：各线程合计，主线程读取（统计用，允许轻微滞后）。 */
+u64
+sg_node_error_sum (u32 err)
+{
+  vlib_main_t *vm = vlib_get_main ();
+  vlib_node_t *n = vlib_get_node_by_name (vm, (u8 *) "sgcore-policy-ip4");
+  u64 sum = 0;
+  u32 i;
+
+  if (!n)
+    return 0;
+  for (i = 0; i < vec_len (vlib_global_main.vlib_mains); i++)
+    {
+      vlib_main_t *m = vlib_global_main.vlib_mains[i];
+      u32 idx = n->error_heap_index + err;
+
+      if (m && idx < vec_len (m->error_main.counters))
+	sum += m->error_main.counters[idx];
+    }
+  return sum;
+}
 
 int
 sg_protect_add (u32 addr_net, u8 len, const char *reason)
@@ -404,6 +487,73 @@ sg_policy_covers (u32 addr_net)
 	 pfx_covers (sgcore_main.protect, SG_PROTECT_MAX, a);
 }
 
+/* ---------------- block 冷数据（SDK-4，主线程） ---------------- */
+
+static sg_bmeta_t *
+bmeta_find (u32 addr_net)
+{
+  u32 i;
+
+  for (i = 0; i < ARRAY_LEN (sgcore_main.bmeta); i++)
+    if (sgcore_main.bmeta[i].used && sgcore_main.bmeta[i].addr == addr_net)
+      return &sgcore_main.bmeta[i];
+  return NULL;
+}
+
+/* 写入或更新：首次写入决定 origin 与 owner（D-H），之后更新 reason 与计数。 */
+static void
+bmeta_put (u32 addr_net, u8 origin, u8 owner, u8 attack, const char *reason)
+{
+  sg_bmeta_t *e = bmeta_find (addr_net);
+  u32 i;
+
+  if (!e)
+    {
+      for (i = 0; i < ARRAY_LEN (sgcore_main.bmeta); i++)
+	if (!sgcore_main.bmeta[i].used)
+	  {
+	    e = &sgcore_main.bmeta[i];
+	    break;
+	  }
+      if (!e)
+	return;
+      clib_memset (e, 0, sizeof (*e));
+      e->used = 1;
+      e->origin = origin;
+      e->owner = owner;
+      e->attack = attack;
+      e->addr = addr_net;
+    }
+  e->count++;
+  strncpy (e->reason, reason, SG_REASON_MAX);
+  e->reason[SG_REASON_MAX] = '\0';
+}
+
+static void
+bmeta_del (u32 addr_net)
+{
+  sg_bmeta_t *e = bmeta_find (addr_net);
+
+  if (e)
+    e->used = 0;
+}
+
+/* 块表中已不存在（过期或删除）的冷数据随之清理。 */
+static void
+bmeta_prune (void)
+{
+  sg_blk_arr_t *a = atomic_load_explicit (&sgcore_main.block.arr, memory_order_relaxed);
+  u32 i;
+
+  for (i = 0; i < ARRAY_LEN (sgcore_main.bmeta); i++)
+    {
+      sg_bmeta_t *e = &sgcore_main.bmeta[i];
+
+      if (e->used && sg_blk_find (a, e->addr) < 0)
+	e->used = 0;
+    }
+}
+
 /* ---------------- block（手工与自动共用表） ---------------- */
 
 int
@@ -424,8 +574,37 @@ sg_block_add (u32 addr_net, u32 expire_min, const char *reason)
       return -EEXIST;
     }
   rv = sg_blk_put (&sgcore_main.block, addr_net, exp_abs (expire_min));
+  if (!rv)
+    bmeta_put (addr_net, SG_ORIGIN_MANUAL, SG_OWNER_MANUAL, SG_ATTACK_ANY, reason);
   sg_txn_leave ();
   return rv;
+}
+
+/* 批量清除块表（按来源）：SG_CLEAR_MANUAL、SG_CLEAR_AUTO 或 SG_CLEAR_ALL。 */
+int
+sg_block_clear (u8 scope, const char *reason)
+{
+  u32 i;
+  int rv = sg_reason_ok (reason);
+
+  if (rv)
+    return rv;
+  if (scope > SG_CLEAR_ALL)
+    return -EINVAL;
+  rv = sg_txn_enter ();
+  if (rv)
+    return rv;
+  for (i = 0; i < ARRAY_LEN (sgcore_main.bmeta); i++)
+    {
+      sg_bmeta_t *e = &sgcore_main.bmeta[i];
+
+      if (!e->used || (scope != SG_CLEAR_ALL && e->origin != scope))
+	continue;
+      (void) sg_blk_del (&sgcore_main.block, e->addr);
+      e->used = 0;
+    }
+  sg_txn_leave ();
+  return 0;
 }
 
 int
@@ -439,6 +618,8 @@ sg_block_del (u32 addr_net, const char *reason)
   if (rv)
     return rv;
   rv = sg_blk_del (&sgcore_main.block, addr_net);
+  if (!rv)
+    bmeta_del (addr_net);
   sg_txn_leave ();
   return rv;
 }
@@ -527,6 +708,7 @@ sg_expire_sweep (u32 now_s)
   int rv;
 
   (void) sg_blk_expire (&sgcore_main.block, now_s);
+  bmeta_prune ();
 
   rv = sg_txn_enter ();
   if (rv)
@@ -641,6 +823,14 @@ sgcore_req_dropped (void)
   return n;
 }
 
+/* 记录按接口的 BLOCK 拒绝原因（0 表示最近一次请求已生效）。 */
+static void
+blk_deny_set (u32 sw, u8 code)
+{
+  if (sw < ARRAY_LEN (sgcore_main.block_deny))
+    sgcore_main.block_deny[sw] = code;
+}
+
 static void
 req_handle (sg_req_t *q)
 {
@@ -662,11 +852,13 @@ req_handle (sg_req_t *q)
       if (!(cfg & SG_CFG_AUTO_BLOCK))
 	{
 	  sgcore_main.gate_denied++;
+	  blk_deny_set (q->sw_if_index, SG_DENY_GATE);
 	  return;
 	}
       if (sg_policy_covers (q->src))
 	{
 	  sgcore_main.policy_skip++;
+	  blk_deny_set (q->sw_if_index, SG_DENY_POLICY);
 	  return;
 	}
       if ((cfg & SG_CFG_GATE_URPF_STRICT) &&
@@ -674,11 +866,19 @@ req_handle (sg_req_t *q)
 	    sgcore_main.urpf_ok[q->sw_if_index]))
 	{
 	  sgcore_main.urpf_denied++;
+	  blk_deny_set (q->sw_if_index, SG_DENY_URPF);
 	  return;
 	}
       if (sg_blk_put (&sgcore_main.block, q->src,
 		      exp_abs (q->block_min)))
-	sgcore_main.table_full++;
+	{
+	  sgcore_main.table_full++;
+	  blk_deny_set (q->sw_if_index, SG_DENY_TABLE);
+	  return;
+	}
+      bmeta_put (q->src, SG_ORIGIN_AUTO, SG_OWNER_SCANGUARD, SG_ATTACK_ANY,
+		 "scanguard-block");
+      blk_deny_set (q->sw_if_index, 0);
     }
 }
 
@@ -785,6 +985,22 @@ __clib_export int
 sgcore_auto_block_on (void)
 {
   return !!(sg_cfg_get () & SG_CFG_AUTO_BLOCK);
+}
+
+/* P-3：按接口的最近一次 BLOCK 拒绝原因（SG_SUSP_* 数值，0 为无）。 */
+__clib_export u8
+sgcore_block_deny_reason (u32 sw_if_index)
+{
+  if (sw_if_index >= ARRAY_LEN (sgcore_main.block_deny))
+    return 0;
+  return sgcore_main.block_deny[sw_if_index];
+}
+
+/* C-20：当前审计保留条数（scanguard 审计环的容量上限，SG_SUSP 不适用）。 */
+__clib_export u32
+sgcore_audit_retain (void)
+{
+  return sgcore_main.audit_retain;
 }
 
 __clib_export int
