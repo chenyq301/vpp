@@ -9,6 +9,7 @@ add_vpp_plugin(scanguard
   scanguard_node.c
   scanguard_api.c
   scanguard_cli.c
+  scanguard_agg.c
 
   API_FILES
   scanguard.api
