@@ -118,6 +118,49 @@ VLIB_NODE_FN (l2_punt_input_node)
       if (cls >= 0)
 	action = l2_punt_action_get (sw_if_index0, (u8) cls);
 
+      /*
+       * punt-policy 判决：仅对需要上送 CPU 的动作（COPY/REDIRECT）。
+       *   - PASS : 原动作不变；
+       *   - DROP : 超限丢弃（COPY 丢副本、原帧照常回弧；REDIRECT 丢原帧不回弧）；
+       *   - FWD  : COPY 原帧照常回弧（等价 FWD），REDIRECT 回弧。
+       */
+      if (cls >= 0 &&
+	  (action == L2_PUNT_API_ACTION_COPY ||
+	   action == L2_PUNT_API_ACTION_REDIRECT) && l2_punt_main.policy_ops)
+	{
+	  l2_punt_policy_ops_t *ops =
+	    (l2_punt_policy_ops_t *) l2_punt_main.policy_ops;
+	  u8 verdict = L2_PUNT_VERDICT_PASS;
+
+	  if (ops->admit &&
+	      ops->admit (sw_if_index0, (u8) cls, action, &verdict) == 0)
+	    {
+	      if (verdict == L2_PUNT_VERDICT_DROP)
+		{
+		  if (action == L2_PUNT_API_ACTION_COPY)
+		    action = L2_PUNT_API_ACTION_FWD;	/* 丢副本，原帧转发 */
+		  else
+		    {
+		      /*
+		       * REDIRECT 超限：丢弃原帧，不回弧。
+		       * 不能在这里直接 vlib_buffer_free_one：本节点是 feature
+		       * 节点，必须通过 next 帧把 buffer 交给 error-drop 释放
+		       * （与下面 DROP 分支相同，走 next0 = feature_next）。
+		       * 直接把 buffer 标成 DROP 交给 error-drop 处理，不回弧。
+		       */
+		      l2_punt_stats_t *st = l2_punt_stats_get (sw_if_index0,
+							       (u8) cls);
+		      if (st)
+			st->rate_limit_packets++;
+		      b0->error = node->errors[L2_PUNT_ERROR_RATE_LIMIT];
+		      action = L2_PUNT_API_ACTION_DROP;
+		    }
+		}
+	      else if (verdict == L2_PUNT_VERDICT_FWD)
+		action = L2_PUNT_API_ACTION_FWD;
+	    }
+	}
+
       switch (action)
 	{
 	case L2_PUNT_API_ACTION_COPY:
@@ -147,8 +190,19 @@ VLIB_NODE_FN (l2_punt_input_node)
 	  n_processed++;
 	  continue;
 	case L2_PUNT_API_ACTION_DROP:
-	  b0->error = node->errors[L2_PUNT_ERROR_NO_CLIENT];
-	  break;
+	  /*
+	   * 丢弃（超限/显式 DROP）：直接释放 buffer，不回弧、不送
+	   * error-drop（本节点为 feature 节点，槽 0 已被 feature 配置
+	   * 占用，直接送 0 槽会进入错误的节点导致崩溃）。
+	   * 在 error-drop 上计数由 vlib_node_increment_counter 完成。
+	   */
+	  vlib_node_increment_counter (vm, node->node_index,
+				       L2_PUNT_ERROR_DROP, 1);
+	  vlib_buffer_free_one (vm, bi0);
+	  from += 1;
+	  n_left_from -= 1;
+	  n_processed++;
+	  continue;
 	case L2_PUNT_API_ACTION_FWD:
 	default:
 	  break;

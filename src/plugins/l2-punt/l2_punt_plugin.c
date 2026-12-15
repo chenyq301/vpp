@@ -17,9 +17,28 @@
 #include <errno.h>
 
 #include <l2-punt/l2_punt.h>
+#include <vlib/unix/plugin.h>
+#include <dlfcn.h>
+#include <stdio.h>
+
+/* punt-policy 插件库文件（dlopen RTLD_NOLOAD 取已加载插件 handle）。 */
+#define L2_PUNT_POLICY_SO "/opt/vpp/lib/x86_64-linux-gnu/vpp_plugins/punt_policy_plugin.so"
 
 l2_punt_main_t l2_punt_main;
 vlib_log_class_t l2_punt_logger;
+
+/*
+ * punt-policy 钩子注册（punt-policy 加载时调用；或 l2-punt 加载时反查回填）。
+ * __attribute__((visibility("default")))：VPP 插件默认 -fvisibility=hidden，
+ * 跨插件 dlsym(RTLD_DEFAULT, ...) 必须显式导出。
+ */
+__attribute__ ((visibility ("default"))) void
+l2_punt_policy_register (void *ops)
+{
+  l2_punt_main.policy_ops = ops;
+  vlib_log_info (l2_punt_logger, "l2-punt: policy ops %s",
+		 ops ? "registered" : "cleared");
+}
 
 /*
  * 内置分类的默认目标 MAC。
@@ -106,8 +125,63 @@ l2_punt_init (vlib_main_t * vm)
       }
   }
 
-  vlib_log_info (l2_punt_logger, "l2-punt plugin loaded (socket %s)",
-		 pm->server_fd >= 0 ? pm->server_path : "none");
+  /*
+   * 回填 punt-policy 钩子：若 punt-policy 先于本插件加载，它注册时
+   * l2_punt_policy_register 符号未必可见（弱符号解析时机），这里在
+   * init 末尾主动查找已加载插件导出的 punt_policy_l2_ops_get()。
+   */
+  if (!pm->policy_ops)
+    {
+      FILE *fp;
+      char line[512];
+      void *ph = 0;
+
+      /*
+       * 为什么用 /proc/self/maps + dlopen(RTLD_NOLOAD)：
+       *   - VPP 用 dlopen(RTLD_LAZY)（不带 RTLD_GLOBAL）加载插件，插件间
+       *     符号不进全局表，dlsym(RTLD_DEFAULT) 查不到；
+       *   - vlib_get_plugin_symbol() 需要 plugin_by_name_hash，而该表在
+       *     vlib_load_new_plugins() 里要等全部 .so 加载完才重建，各插件
+       *     VLIB_INIT_FUNCTION 在此之前执行，同样查不到；
+       *   - 从 /proc/self/maps 取已加载 punt-policy .so 的真实路径，再
+       *     dlopen(RTLD_NOLOAD) 拿 handle（不重复加载）取导出函数。
+       */
+      fp = fopen ("/proc/self/maps", "r");
+      if (fp)
+	  {
+	    while (fgets (line, sizeof (line), fp))
+	      {
+		char *p = strstr (line, "punt-policy_plugin.so");
+		if (p)
+		  {
+		    char *path = strchr (line, '/');
+		    if (path)
+		      {
+			char *nl = strchr (path, '\n');
+			if (nl) *nl = 0;
+			ph = dlopen (path, RTLD_LAZY | RTLD_NOLOAD);
+			break;
+		      }
+		  }
+	      }
+	  fclose (fp);
+      }
+      if (ph)
+	{
+	  void *(*get) (void) =
+	    (void *(*)(void)) dlsym (ph, "punt_policy_l2_ops_get");
+	  if (get)
+	    pm->policy_ops = get ();
+	  dlclose (ph);
+	}
+      /* 注意：此处只打 clib_warning（stderr），vlib_log_info 在 early init 时
+         vlib_log 尚未初始化会静默丢失。 */
+      clib_warning ("l2-punt: backfill policy_ops=%p", pm->policy_ops);
+    }
+
+  vlib_log_info (l2_punt_logger, "l2-punt plugin loaded (socket %s, policy %s)",
+		 pm->server_fd >= 0 ? pm->server_path : "none",
+		 pm->policy_ops ? "on" : "off");
 
   return 0;
 }

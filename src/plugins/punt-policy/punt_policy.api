@@ -1,0 +1,192 @@
+/*
+ * Copyright (c) 2026
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * punt_policy.api - CPU 协议栈保护（punt policer）binary API
+ *
+ * 约定：
+ *   - reason = 协议分类 0..6（bpdu/lacp/eapol/lldp/ptp/arp/other），7 预留；
+ *   - 每个 reason 策略字段：pps/burst/color/priority/over_limit/alert_enable/
+ *     alert_pps/drop_pps/color_enable；
+ *   - 告警事件 punt_policy_alert 携带 alert_reason（告警原因）与
+ *     reason_name（协议名）；
+ *   - 枚举只追加不得改值；所有 u32/u64 字段网络字节序。
+ */
+option version = "1.0.0";
+
+/* 颜色（报文/策略颜色标记） */
+enum punt_policy_color : u8
+{
+  PUNT_POLICY_COLOR_NONE = 0,
+  PUNT_POLICY_COLOR_GREEN = 1,
+  PUNT_POLICY_COLOR_YELLOW = 2,
+  PUNT_POLICY_COLOR_RED = 3,
+};
+
+/* 告警原因 */
+enum punt_policy_alert_reason : u8
+{
+  PUNT_POLICY_ALERT_RATE_EXCEEDED = 1,
+  PUNT_POLICY_ALERT_BURST_EXCEEDED = 2,
+  PUNT_POLICY_ALERT_COLOR_RED = 3,
+};
+
+/* 超限动作（本期固定 DROP） */
+enum punt_policy_over : u8
+{
+  PUNT_POLICY_OVER_DROP = 0,
+  PUNT_POLICY_OVER_FWD = 1,
+};
+
+/* 字段更新掩码（与 punt_policy.h 的 PUNT_POLICY_F_* 一致） */
+enum punt_policy_field_bits : u32
+{
+  PUNT_POLICY_F_PPS = 0x00000001,
+  PUNT_POLICY_F_BURST = 0x00000002,
+  PUNT_POLICY_F_COLOR = 0x00000004,
+  PUNT_POLICY_F_PRIORITY = 0x00000008,
+  PUNT_POLICY_F_OVER_LIMIT = 0x00000010,
+  PUNT_POLICY_F_ALERT = 0x00000020,
+  PUNT_POLICY_F_ALERT_PPS = 0x00000040,
+  PUNT_POLICY_F_DROP_PPS = 0x00000080,
+  PUNT_POLICY_F_COLOR_EN = 0x00000100,
+  PUNT_POLICY_F_ALL = 0x000001ff,
+};
+
+/* ---------------- 全局配置 ---------------- */
+autoreply define punt_policy_global_set
+{
+  u32 client_index;
+  u32 context;
+  u8 enabled;
+  u8 alert_enable;
+  u8 _pad[2];
+  u32 global_pps;     /* 0=关闭总出口限速 */
+  u32 global_burst;
+};
+
+define punt_policy_global_get
+{
+  u32 client_index;
+  u32 context;
+};
+define punt_policy_global_get_reply
+{
+  u32 context;
+  i32 retval;
+  u8 enabled;
+  u8 alert_enable;
+  u8 _pad[2];
+  u32 global_pps;
+  u32 global_burst;
+};
+service { rpc punt_policy_global_get returns punt_policy_global_get_reply; };
+
+/* ---------------- 每 reason 策略配置 ---------------- */
+autoreply define punt_policy_reason_set
+{
+  u32 client_index;
+  u32 context;
+  u32 mask;           /* PUNT_POLICY_F_*；0 = 全量更新 */
+  u8 reason;          /* 0..6（7 预留） */
+  u8 color;           /* punt_policy_color */
+  u8 priority;        /* 0..7，越小越优先 */
+  u8 over_limit;      /* punt_policy_over */
+  u8 alert_enable;
+  u8 color_enable;    /* 1=按颜色分桶限速 */
+  u8 _pad[2];
+  u32 pps;            /* 允许上送速率（包/秒）；0=不限速 */
+  u32 burst;          /* 令牌桶深度；0 时取 pps */
+  u32 alert_pps;      /* 告警限频（条/秒）；0=默认 10 */
+  u32 drop_pps;       /* 预留 */
+};
+
+define punt_policy_reason_get
+{
+  u32 client_index;
+  u32 context;
+  u8 reason;
+  u8 _pad[3];
+};
+define punt_policy_reason_get_reply
+{
+  u32 context;
+  i32 retval;
+  u8 reason;
+  u8 color;
+  u8 priority;
+  u8 over_limit;
+  u8 alert_enable;
+  u8 color_enable;
+  u8 _pad[2];
+  u32 pps;
+  u32 burst;
+  u32 alert_pps;
+  u32 drop_pps;
+};
+service { rpc punt_policy_reason_get returns punt_policy_reason_get_reply; };
+
+/* ---------------- 统计 dump ---------------- */
+define punt_policy_stat_dump
+{
+  u32 client_index;
+  u32 context;
+  u32 sw_if_index;    /* 0=全部（当前统计为聚合值，接口维度预留） */
+};
+define punt_policy_stat_details
+{
+  u32 context;
+  u8 reason;
+  u8 color;
+  u8 priority;
+  u8 _pad;
+  u32 sw_if_index;
+  u32 pps;
+  u32 burst;
+  u64 passed;
+  u64 limited;
+  u64 dropped;
+  u64 alerted;
+  u64 tokens_x1000;
+};
+service {
+  rpc punt_policy_stat_dump returns punt_policy_stat_details
+    stream punt_policy_stat_details;
+};
+
+/* ---------------- 告警订阅与事件 ---------------- */
+autoreply define punt_policy_want_alert
+{
+  u32 client_index;
+  u32 context;
+  u8 enable;
+  u8 _pad[3];
+};
+
+/**
+ * 事件：l2-punt 上送报文超过 pps 被 drop 时发送（按 alert_pps 限频）。
+ *   reason       : 协议分类值 0..6
+ *   reason_name  : 协议名（bpdu/lacp/eapol/lldp/ptp/arp/other）
+ *   alert_reason : 告警原因（RATE_EXCEEDED=1 等）
+ *   color/priority: 该 reason 策略配置
+ *   cfg_pps      : 配置的 pps 上限
+ *   observed_pps : 本周期观测到的上送请求速率
+ *   dropped      : 本周期丢弃数
+ *   duration_ms  : 连续超限持续时间
+ */
+define punt_policy_alert
+{
+  u32 client_index;
+  u8 reason;
+  u8 alert_reason;
+  u8 color;
+  u8 priority;
+  u8 reason_name[16];
+  u32 sw_if_index;
+  u32 cfg_pps;
+  u32 observed_pps;
+  u32 dropped;
+  u32 duration_ms;
+  u64 ts_ms;
+};
+service { rpc punt_policy_want_alert returns punt_policy_want_alert_reply events punt_policy_alert; };

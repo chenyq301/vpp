@@ -19,4 +19,8 @@ add_vpp_plugin(l2-punt
 
   INSTALL_HEADERS
   l2_punt.h
+
+  # 导出 l2_punt_policy_register 供 punt-policy 插件 dlsym；punt-policy
+  # 动态符号需在 dlopen 全局可见（VPP 插件默认 -fvisibility=hidden + -Bsymbolic）。
+  LINK_FLAGS "-Wl,--export-dynamic"
 )

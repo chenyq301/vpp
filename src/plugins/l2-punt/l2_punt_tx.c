@@ -116,46 +116,35 @@ l2_punt_send_to_client (vlib_main_t * vm, vlib_buffer_t * b, u32 sw_if_index)
 VLIB_NODE_FN (l2_punt_tx_node)
 (vlib_main_t * vm, vlib_node_runtime_t * node, vlib_frame_t * frame)
 {
-  u32 n_left_from, *from, *to_next;
-  u32 next_index;
+  u32 n_left_from, *from;
   u32 n_sent = 0;
 
   from = vlib_frame_vector_args (frame);
   n_left_from = frame->n_vectors;
-  next_index = node->cached_next_index;
 
+  /*
+   * 报文送入客户端 socket 后即被消费，不再向下游转发：
+   * 逐个处理并直接释放 buffer，不经过 next 帧（原实现 get_next_frame/
+   * put_next_frame 从未写 to_next，会把未初始化索引送给 error-drop）。
+   */
   while (n_left_from > 0)
     {
-      u32 n_left_to_next;
+      u32 bi0 = from[0];
+      vlib_buffer_t *b0 = vlib_get_buffer (vm, bi0);
+      u32 sw_if_index0 = vnet_buffer (b0)->sw_if_index[VLIB_RX];
 
-      vlib_get_next_frame (vm, node, next_index, to_next, n_left_to_next);
+      if (l2_punt_send_to_client (vm, b0, sw_if_index0) == 0)
+	n_sent++;
+      else
+	vlib_node_increment_counter (vm, node->node_index,
+				     L2_PUNT_TX_ERROR_SEND, 1);
 
-      while (n_left_from > 0 && n_left_to_next > 0)
-	{
-	  u32 bi0 = from[0];
-	  vlib_buffer_t *b0 = vlib_get_buffer (vm, bi0);
-	  u32 sw_if_index0 = vnet_buffer (b0)->sw_if_index[VLIB_RX];
-
-	  /*
-	   * 报文送 socket 后即被消费，不再向下游转发。
-	   * 因此这里只累加错误计数并释放 buffer，不入 next 帧。
-	   */
-	  if (l2_punt_send_to_client (vm, b0, sw_if_index0) == 0)
-	    n_sent++;
-	  else
-	    b0->error = node->errors[L2_PUNT_TX_ERROR_SEND];
-
-	  /* 让下一个 next 帧缓冲区保持可用；这里不需要真正入队。 */
-	  from += 1;
-	  n_left_from -= 1;
-	  n_left_to_next -= 1;
-	  vlib_buffer_free_one (vm, bi0);
-	}
-
-      vlib_put_next_frame (vm, node, next_index, n_left_to_next);
+      from += 1;
+      n_left_from -= 1;
+      vlib_buffer_free_one (vm, bi0);
     }
 
-  return n_sent;
+  return frame->n_vectors;
 }
 
 VLIB_REGISTER_NODE (l2_punt_tx_node) = {

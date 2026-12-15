@@ -23,7 +23,9 @@
   _ (NO_CLIENT, "no client registered")                                       \
   _ (SEND_ERROR, "sendto failed")                                             \
   _ (COPY_FAIL, "buffer copy failed")                                         \
-  _ (SMALL, "packet too small")
+  _ (SMALL, "packet too small")                                               \
+  _ (RATE_LIMIT, "rate limit exceeded")                                       \
+  _ (DROP, "dropped by action")
 
 /* 单条报文最多上送的字节数（与 HSL_PACKET_MAX_FRAME 对齐）。 */
 #define L2_PUNT_MAX_FRAME 2048
@@ -67,6 +69,7 @@ typedef struct
   u64 copy_packets;
   u64 drop_packets;
   u64 redirect_packets;
+  u64 rate_limit_packets;	/* 被 punt-policy 限速 drop 的包 */
 } l2_punt_stats_t;
 
 /* 插件主结构。 */
@@ -110,6 +113,9 @@ typedef struct
 
   /* API 消息号基址。 */
   u16 msg_id_base;
+
+  /* punt-policy 钩子（NULL 表示未加载，无保护全量上送）。 */
+  void *policy_ops;
 } l2_punt_main_t;
 
 extern l2_punt_main_t l2_punt_main;
@@ -140,6 +146,26 @@ l2_punt_stats_t *l2_punt_stats_get (u32 sw_if_index, u8 cls);
 int l2_punt_class_dst_add_del (u8 cls, int is_add, const u8 * dst_mac,
 			       const u8 * mac_mask, u8 mask_valid,
 			       u16 ethertype, u16 vlan);
+
+/*
+ * punt-policy 钩子（由 punt-policy 插件提供）：
+ *   admit(sw_if_index, reason(=cls), action_in, &verdict) 返回 0 表示已判决：
+ *     verdict = L2_PUNT_VERDICT_PASS  上送（原动作不变）
+ *     verdict = L2_PUNT_VERDICT_DROP  丢弃（COPY 丢副本/原帧照常转发；REDIRECT 丢原帧不回弧）
+ *     verdict = L2_PUNT_VERDICT_FWD   COPY 原帧照常转发（超限降级）
+ *   action_in 为 L2_PUNT_API_ACTION_COPY / REDIRECT。
+ */
+#define L2_PUNT_VERDICT_PASS 0
+#define L2_PUNT_VERDICT_DROP 1
+#define L2_PUNT_VERDICT_FWD 2
+
+typedef struct l2_punt_policy_ops
+{
+  int (*admit) (u32 sw_if_index, u8 reason, u8 action_in, u8 * verdict);
+} l2_punt_policy_ops_t;
+
+/* 供 punt-policy 插件调用：注册/覆盖钩子（线程/加载顺序无关，仅指针赋值）。 */
+void l2_punt_policy_register (void *ops);
 
 #endif /* __included_l2_punt_h__ */
 

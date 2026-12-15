@@ -80,6 +80,16 @@ l2_punt_class_command_fn (vlib_main_t * vm, unformat_input_t * input,
 	  cls = L2_PUNT_API_CLASS_LLDP;
 	  have_cls = 1;
 	}
+      else if (unformat (line_input, "arp"))
+	{
+	  cls = L2_PUNT_API_CLASS_ARP;
+	  have_cls = 1;
+	}
+      else if (unformat (line_input, "other"))
+	{
+	  cls = L2_PUNT_API_CLASS_OTHER;
+	  have_cls = 1;
+	}
       else if (unformat (line_input, "ptp"))
 	{
 	  cls = L2_PUNT_API_CLASS_PTP;
@@ -114,7 +124,7 @@ l2_punt_class_command_fn (vlib_main_t * vm, unformat_input_t * input,
   unformat_free (line_input);
 
   if (!have_cls || !have_action)
-    return clib_error_return (0, "usage: l2-punt class <bpdu|lacp|eapol|lldp|ptp>"
+    return clib_error_return (0, "usage: l2-punt class <bpdu|lacp|eapol|lldp|ptp|arp|other>"
 			      " <copy|redirect|drop|fwd>");
 
   l2_punt_global_class_set (cls, action, action != L2_PUNT_API_ACTION_FWD);
@@ -136,7 +146,7 @@ l2_punt_class_command_fn (vlib_main_t * vm, unformat_input_t * input,
 
 VLIB_CLI_COMMAND (l2_punt_class_command, static) = {
   .path = "l2-punt class",
-  .short_help = "l2-punt class <bpdu|lacp|eapol|lldp|ptp> <copy|redirect|drop|fwd>",
+  .short_help = "l2-punt class <bpdu|lacp|eapol|lldp|ptp|arp|other> <copy|redirect|drop|fwd>",
   .function = l2_punt_class_command_fn,
 };
 
